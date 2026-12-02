@@ -74,11 +74,11 @@ main steps the bank from `loop()`.
 | `GET_SOLENOID_COUNT` | empty payload | `Ok` and one byte, the bank count, including during a pulse |
 | `GET_SOLENOID_COUNT` | any payload | `BadLength` |
 | `GET_SOLENOID_STATE` | one byte, index inside the count, desired off or already holding | `Ok`, then index and `off` or `on` |
-| `GET_SOLENOID_STATE` | one byte, desired on, holding not yet committed | `Busy`, empty payload |
+| `GET_SOLENOID_STATE` | one byte, desired on, holding not yet committed, including during the pulse | `Busy`, empty payload. `on` is sent only once holding is committed |
 | `GET_SOLENOID_STATE` | length other than 1, or index outside the count | `BadLength` |
 | `SET_SOLENOID` | index and `off` | stores off, `Ok`, then index and `off`. The next bank step drops the pins |
 | `SET_SOLENOID` | index and `on`, already holding | stores on, `Ok`, then index and `on`. No second pulse |
-| `SET_SOLENOID` | index and `on`, holding not yet committed | stores on, `Busy`, empty payload |
+| `SET_SOLENOID` | index and `on`, holding not yet committed, including during the pulse | stores on, `Busy`, empty payload |
 | `SET_SOLENOID` | length other than 2, level other than `off` or `on`, or index outside the count | `BadLength`, desired bits unchanged |
 | `ECHO`, `GET_FAULT`, any other command | | `UnknownCmd` |
 
@@ -106,7 +106,7 @@ replies are `BadLength`.
 | `BadCrc` | `kStatusBadCrc` (`0x01`) | CRC byte does not match |
 | `UnknownCmd` | `kStatusUnknownCmd` (`0x02`) | Command this type does not implement |
 | `BadLength` | `kStatusBadLength` (`0x03`) | Short frame, length mismatch, a payload length the command rejects, a bad index, or a level other than off or on |
-| `Busy` | `kStatusBusy` (`0x04`) | That channel is desired on and holding is not yet committed. Empty payload |
+| `Busy` | `kStatusBusy` (`0x04`) | That channel is desired on and is not yet holding, including during its pulse. Empty payload. `on` is sent only once holding is committed |
 
 A refused `SET_ADDRESS` leaves the address in place and queues no
 status. The header also defines `Unsupported`. This link does not send

@@ -7,8 +7,10 @@
 This board drives four sprinkler solenoids. Turning a channel on
 pulses it from two charged capacitors for 100 ms, then leaves it held
 from the buck rail. Turning it off drops that hold. The hold rail
-comes on at the first pass and stays on. The channels stay off until
-one is asked for.
+comes on at the first pass and stays on. It connects to a channel
+when that channel's pulse starts, and it stays connected for as long
+as that solenoid is meant to be on. The channels stay off until one
+is asked for.
 
 Only one channel pulses at a time. The capacitors charge while they
 are disconnected, and they are given 500 ms between pulses.
@@ -26,9 +28,9 @@ back at once. The switches move on a later pass.
 
 The board waits until 500 ms has passed since startup, or since the
 last pulse let the capacitors go. It then connects both capacitors,
-selects that channel, and fires the pulse for 100 ms. That channel's
-hold closes with the pulse. When the 100 ms ends, the pulse path
-opens and the hold stays closed.
+selects that channel, and fires the pulse for 100 ms. The hold
+connects to that channel at the same moment. When the 100 ms ends,
+the pulse path opens and the hold stays connected.
 
 The next channel is the lowest number that is waiting and not yet
 holding. It waits out whatever is left of the 500 ms, then pulses.
@@ -39,9 +41,9 @@ from startup.
 Asking again for a channel that is already holding leaves it held.
 There is no second pulse.
 
-Until a channel has finished its pulse and is holding, the board
-answers that channel as busy. The request is kept, and the pulse
-still runs.
+A channel is reported on only after its pulse has finished and it is
+holding. Until then, including for the whole pulse, the answer for
+that channel is busy. The request is kept, and the pulse still runs.
 
 ## Turning a channel off
 

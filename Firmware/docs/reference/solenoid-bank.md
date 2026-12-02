@@ -6,7 +6,10 @@
 
 Turn sprinkler channels on with a capacitor pulse and hold them from
 the buck. Turn them off by dropping the hold. One pulse runs at a
-time. The hold rail stays on after the first `update()`.
+time. The first `update()` drives `S_PWR_EN` on, and every later
+`update()` leaves that rail on. `S_EN` connects the rail to a channel when
+that channel's pulse starts, and leaves it connected while the
+channel is still wanted.
 
 `count()`, `state()`, and `setDesired()` may run from the TWI
 interrupt. `update()` runs from the main loop with interrupts off.
@@ -49,11 +52,14 @@ holding    desired on, pulse switches off, S_EN left on.
 | desired on, not yet holding | `Busy` | the link replies `Busy` |
 | holding | `Ok` | `on` |
 
-`Busy` is returned as soon as the on is stored, including while
-`S_EN` is already on and the pulse switches are still closing. The
-host retries `Busy` only a few times, so the desired bit is kept and
-the pulse still finishes. A later `GET_SOLENOID_STATE` reports the
-result.
+`on` is reported only once `_holding` is set. That bit is set when
+the pulse cleans up and `S_EN` is left on. From the stored turn-on
+until then — the charge wait, a wait behind another channel, and the
+whole pulse — `state()` and a further turn-on return `Busy`. During
+the pulse `S_EN` is already closed, and the reply is still `Busy`
+with an empty payload. The host retries `Busy` only a few times, so
+the desired bit is kept and the pulse still finishes. A later
+`GET_SOLENOID_STATE` reports `on` once that channel is holding.
 
 `SET` off is `Ok` and `off` before the pins move. The next `update()`
 drops them.

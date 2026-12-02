@@ -36,9 +36,10 @@ Identity reports a solenoid module, protocol version 1, board revision
 
 The solenoid count is 4, including while a channel is pulsing. A
 solenoid read, turn-on, or turn-off is stored or answered at once. The
-switches move later, on the bank. While a channel is still on its way
-to holding, the board answers that channel as busy. The pulse timings
-are on the [solenoid bank](solenoid-bank.md) page.
+switches move later, on the bank. A channel is reported on only once
+it is holding. Until then, including during its pulse, the board
+answers that channel as busy. The pulse timings are on the
+[solenoid bank](solenoid-bank.md) page.
 
 Echo and fault are answered as unknown. Any other command this board
 does not implement is answered the same way.
