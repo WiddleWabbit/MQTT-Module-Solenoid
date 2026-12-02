@@ -2,81 +2,60 @@
 
 [Home](home.md) · Reference: [Module link](reference/module-link.md)
 
-## Summary
+## What it does
 
-`ModuleLink` is the slave side of the motherboard module protocol for
-this solenoid board. It listens at `0x0A` only while MOD is low, then
-keeps the assigned address. It reports the type and firmware version
-supplied at construction, and protocol version 1.
+This board answers the module bus. Until it has an address, it listens
+at `0x0A` only while the select line is low. A high select line makes
+it stop listening. After it accepts an address, it keeps that address
+when the select line rises.
 
-`PING`, `GET_IDENTITY`, and `SET_ADDRESS` are the shared commands.
-`GET_SOLENOID_COUNT`, `GET_SOLENOID_STATE`, and `SET_SOLENOID` read
-and command the bank. `SET_ADDRESS` commits the new address and queues
-no reply. `ECHO` and `GET_FAULT` return `UnknownCmd`.
+## What it is for
 
-The sketch reports board revision 1 and firmware revision 2. The
-worked identity frame is on the reference page.
+The link is how this board is found among the other modules, how it
+says what it is, and how it takes commands for the four solenoids.
 
-The module includes no Arduino headers. A solenoid command stores or
-reads the bank and queues a reply. The pulse runs later, from the
-bank's `update()`.
+## Finding the board
 
-## Where it sits
+The select line is held low for 5 ms. The board starts listening at
+`0x0A` on the pass that sees the line low. It stops listening when the
+line goes high, for as long as it still has no address.
 
-`main.cpp` constructs it with `AvrTwi0Slave`, `SolenoidBank`,
-`MODULE_TYPE` (`kTypeSolenoidModule`), and `FIRMWARE_VERSION`.
-`loop()` calls `update(modIsLow)` after the bank step. A master write
-arrives through the handler the constructor registered, from the TWI
-receive callback or from `FakeModuleSlavePort::deliver`.
+An address command is one byte, from `0x10` through `0x6F`. It is
+accepted only while the board is listening and has not yet taken an
+address. The new address is committed as the command finishes, while
+the select line is still low, and the board sends no answer. A later
+address command is ignored. An address outside that range, or a
+command whose check does not match, leaves the board at `0x0A`.
 
-## What it creates
+## What it answers
 
-```text
-ModuleLink
-  IModuleSlavePort    enable, disable, setAddress, setReply
-  SolenoidBank        count, state, setDesired
-```
+Ping asks if the board is there. The answer is simply ok.
 
-The link does not create the port or the bank. `main.cpp` does, and
-passes them in. The link cannot be copied: the port stores the link
-as the write context.
+Identity reports a solenoid module, protocol version 1, board revision
+1, and firmware revision 2.
 
-## One update
+The solenoid count is 4, including while a channel is pulsing. A
+solenoid read, turn-on, or turn-off is stored or answered at once. The
+switches move later, on the bank. While a channel is still on its way
+to holding, the board answers that channel as busy. The pulse timings
+are on the [solenoid bank](solenoid-bank.md) page.
 
-```mermaid
-flowchart TD
-  upd["update(modIsLow)"] --> assigned{"assigned?"}
-  assigned -->|yes| keep["leave the port as it is"]
-  assigned -->|no| low{"modIsLow?"}
-  low -->|yes| en["enable 0x0A if it is off"]
-  low -->|no| dis["disable if it is on"]
-```
+Echo and fault are answered as unknown. Any other command this board
+does not implement is answered the same way.
 
-A master write is a separate path. The port calls the handler from the
-TWI interrupt, or the fake calls it from `deliver`. Commands, rejects,
-and the padded reply are in the [reference](reference/module-link.md).
-The pulse order is on the [solenoid bank](solenoid-bank.md) page.
+A command that is the wrong size is refused. A refused address command
+sends no answer and leaves the address unchanged. Other refusals send
+a status.
 
-## What is stored, and who reads it
+## How a command is carried
 
-`_typeId` and `_firmwareVersion` come from the constructor.
-`GET_IDENTITY` reads them.
+A command is handled as it arrives. The answer is copied before that
+handling returns, and the following read clocks the copy out. The bus
+will wait at most 40 ms, so handling finishes inside that time. The
+pulse runs later, outside that wait.
 
-`_address` starts at `kUnconfiguredAddress`. `update` enables that
-address while MOD is low. An accepted `SET_ADDRESS` replaces it and
-sets `_assigned`. `_enabled` records whether the port is listening.
-Once `_assigned` is set, `update` leaves the port alone.
+Changing address leaves the bus up. Stopping listening takes the board
+off the bus.
 
-The bank stores each channel's desired bit and holding bit. A solenoid
-command reads or writes those through the bank. The link does not keep
-a copy.
-
-The link does not keep the last reply. `setReply` copies it into the
-port before the handler returns. The host reads that copy.
-
-## See also
-
-- [Module link reference](reference/module-link.md) — states, commands, errors, tests.
-- [Solenoid bank](solenoid-bank.md)
-- [Slave port](slave-port.md)
-- [Architecture](architecture.md)
+Frame bytes, the status values, and the tests are on the
+[reference](reference/module-link.md).

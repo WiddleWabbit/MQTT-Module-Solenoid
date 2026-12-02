@@ -58,7 +58,7 @@ no reply.
 On the AVR the handler runs from the TWI interrupt. On the desktop,
 `FakeModuleSlavePort::deliver` calls it. It finishes inside
 `kClockStretchMaxMs`. A solenoid command only latches or reads. The
-sketch steps the bank from `loop()`.
+main steps the bank from `loop()`.
 
 ## Commands
 
@@ -83,7 +83,7 @@ sketch steps the bank from `loop()`.
 | `ECHO`, `GET_FAULT`, any other command | | `UnknownCmd` |
 
 Identity payload, big-endian: type high, type low, `kProtocolVersion`,
-firmware high, firmware low. `kIdentityPayloadLen` is 5. The sketch
+firmware high, firmware low. `kIdentityPayloadLen` is 5. main
 passes board revision 1 and firmware revision 2, packed as `0x0102`.
 For `kTypeSolenoidModule` and protocol 1 the worked frame is
 `07 00 01 00 01 01 02 01`. The desktop identity test uses firmware
@@ -114,7 +114,7 @@ it.
 
 ## Configuration
 
-`typeId` and `firmwareVersion` are constructor arguments. The sketch
+`typeId` and `firmwareVersion` are constructor arguments. main
 passes `MODULE_TYPE` and `FIRMWARE_VERSION`, listed on the
 [architecture reference](architecture.md). `GET_IDENTITY` reports the
 values it was given. The bank's times and counts are on that same

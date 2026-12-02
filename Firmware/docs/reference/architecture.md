@@ -20,7 +20,7 @@ The objects are `moduleSlave` (`AvrTwi0Slave`), `solenoidPort`
 
 ## States
 
-The sketch has no mode of its own. Pulse, hold, and silence are the
+main has no mode of its own. Pulse, hold, and silence are the
 bank's states, on the [solenoid bank reference](solenoid-bank.md).
 Listening, assignment, and replies are the link's states, on the
 [module link reference](module-link.md).

@@ -2,84 +2,48 @@
 
 [Home](home.md) · Reference: [Architecture](reference/architecture.md)
 
-## Summary
+## What it does
 
-This firmware runs on the ATmega328PB solenoid daughterboard. The ESP32
-motherboard is the I2C master. Plugging the board in is enough for the
-motherboard to assign an address and identify a solenoid module.
+This firmware runs on the solenoid daughterboard, an ATmega328PB. It
+drives four sprinkler solenoids and answers the module bus as a slave.
+At startup the solenoid outputs are held off, and the board then
+signals that it is seated. Each pass steps the solenoids, then looks
+at the select line.
 
-`src/main.cpp` is the composition root. It owns the pin constants and
-the product settings, constructs the bus adapter, the solenoid port,
-the bank, and the link, and calls `update()` on the bank and on the
-link. Channels stay off until a set command. The hold rail turns on
-after the first loop.
+## What it is for
 
-## Where it sits
+The board is one module on the shared bus. It takes an address when it
+is selected, reports that it is a solenoid module, and opens or closes
+channels. The pulse and the hold are on the
+[solenoid bank](solenoid-bank.md) page. Finding the board, and the
+commands it answers, are on the [module link](module-link.md) page.
 
-Global construction runs before `setup()`. `ModuleLink` registers its
-master-write handler there. The slave stays off until `loop()` sees
-MOD low.
+## Startup
 
-The motherboard bus is this chip's TWI0. PC4 is SDA and PC5 is SCL.
-MiniCore numbers those 18 and 19. Arduino `Wire` is that peripheral.
-`Wire` takes no pin arguments.
+main owns the pins and the timings. Before the board signals that it
+is seated, it drives the solenoid outputs off: the four holds, the
+four pulse paths, the capacitor switches, the pulse tie, and the
+hold-rail enable. The hold-rail enable is pulled up on the board, so
+startup drives it low before the seated line goes low. A plug-in finds
+the valves off.
 
-## What it creates
+The select line is an input with a pull-up. The current-sense lines
+and the hold-rail power-good line are inputs. The programming header
+is left alone.
 
-```text
-main.cpp
-  AvrTwi0Slave       TWI0 adapter for IModuleSlavePort
-  AvrSolenoidPort    switch adapter for ISolenoidPort
-  SolenoidBank       pulse, hold, and silence
-  ModuleLink         MOD gate, frames, and replies
-```
+The board stays silent on the bus until a pass sees the select line
+low.
 
-`main.cpp` passes `MODULE_TYPE`, `FIRMWARE_VERSION`, and
-`SolenoidConfig` in. Pin numbers stay in `main.cpp`.
+## Each pass
 
-`lib/Interfaces/` holds the ports and the copied `ModuleProtocol.h`.
-`lib/Drivers/` holds the AVR adapters. `lib/Logic/` holds the bank and
-the link. Desktop fakes live in `test/test_desktop/fakes/`.
+A pass steps the solenoids, then reads the select line, and returns at
+once. The solenoid step runs to completion before a new command can
+change it. A pass does not wait, so a short select is still seen. The
+select timing and the address rules are on the
+[module link](module-link.md) page.
 
-## One update
+The first pass turns the hold rail on and leaves it on. A channel
+stays off until a command asks for it.
 
-`setup()` calls `solenoidPort.begin()`, which drives each solenoid
-enable, each pulse enable, each capacitor switch, `PULSE_T_PIN`, and
-`S_PWR_EN_PIN` low, then sets each as an output. It leaves
-`S_PWR_PG_PIN` and `SNS_1_PIN` through `SNS_4_PIN` as inputs, drives
-`SNS_PIN` low, and holds `MOD_PIN` as an input with pull-up. The
-switches go low before SNS, so the host does not see the board until
-those outputs are off. The hold rail stays off until the first loop.
-
-```mermaid
-flowchart TD
-  loop["loop()"] --> off["interrupts off"]
-  off --> bank["solenoidBank.update(millis())"]
-  bank --> on["interrupts on"]
-  on --> read["digitalRead MOD_PIN"]
-  read --> upd["moduleLink.update(modIsLow)"]
-```
-
-The first `update()` turns the hold rail on and leaves it on. A
-channel stays off until `SET_SOLENOID`. `loop()` does not block, so a
-low MOD is seen inside `kModGateMaxMs`. While the module has no
-address, MOD low enables `0x0A` and MOD high disables it. After a
-valid `SET_ADDRESS`, the link keeps that address when MOD rises.
-
-## What is stored, and who reads it
-
-Each pass reads `millis()` for the bank and `MOD_PIN` for the link.
-The motherboard reads the sense line, which `SNS_PIN` holds low.
-
-The bank stores the desired bits, the holding bits, and its two
-clocks. The link stores the address and whether it has been assigned.
-The TWI0 adapter stores the reply the host clocks out. Those stores
-are on the [solenoid bank](solenoid-bank.md),
-[module link](module-link.md), and [slave port](slave-port.md) pages.
-
-## See also
-
-- [Architecture reference](reference/architecture.md) — pins, settings, the pass, the image build.
-- [Solenoid bank](solenoid-bank.md)
-- [Module link](module-link.md)
-- [Slave port](slave-port.md)
+Pins, the image build, and the pass in source order are on the
+[reference](reference/architecture.md).

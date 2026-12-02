@@ -1,18 +1,16 @@
 # Solenoid module firmware
 
-The solenoid daughter is one module. `src/main.cpp` constructs the
-bus adapter, the solenoid bank, and the link. It calls `update()` on
-the bank and on the link. It does not run the steps inside them.
+The solenoid daughter is one module. main wires the solenoid bank and
+the link, and steps each of them on every pass.
 
 ## How the firmware runs
 
-Each of these is a short page: what that part creates, and what one
-pass does.
+Each of these is a short overview of this board. Bytes, pins, and
+tests are on the reference pages.
 
-1. [Architecture](architecture.md) — the loop, and who owns whom.
-2. [Solenoid bank](solenoid-bank.md) — one pulse, then the hold.
-3. [Module link](module-link.md) — the MOD gate, then one master write.
-4. [Slave port](slave-port.md) — TWI0 on the AVR, and the desktop fake.
+1. [Architecture](architecture.md) — startup, and what one pass does.
+2. [Solenoid bank](solenoid-bank.md) — the pulse, the hold, and the timings.
+3. [Module link](module-link.md) — the select line, the address, and the commands.
 
 ## When you need a byte, a state, or a test
 

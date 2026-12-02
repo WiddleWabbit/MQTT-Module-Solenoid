@@ -1,6 +1,6 @@
 # Slave port reference
 
-[Home](../home.md) · Guide: [Slave port](../slave-port.md)
+[Home](../home.md) · Overview: [Module link](../module-link.md)
 
 ## Purpose
 

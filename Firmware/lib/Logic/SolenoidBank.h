@@ -6,7 +6,7 @@
 #include "ModuleProtocol.h"
 
 /**
- * Product settings for the solenoid bank. The sketch owns the values.
+ * Product settings for the solenoid bank. main owns the values.
  * channelCount is the count reported to the host. capacitorCount is
  * how many of C_S_1 upward are used. 0 closes the hold switch and
  * does not pulse. chargeMs is how long the bank must sit after boot

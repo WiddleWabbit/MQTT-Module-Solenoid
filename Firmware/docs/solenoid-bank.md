@@ -2,73 +2,68 @@
 
 [Home](home.md) · Reference: [Solenoid bank](reference/solenoid-bank.md)
 
-## Summary
+## What it does
 
-`SolenoidBank` turns four sprinkler channels on and off. A turn-on
-dumps a set number of capacitors into one channel, then leaves that
-channel on the hold rail. A turn-off drops the hold. The hold rail
-itself stays on after the first pass.
+This board drives four sprinkler solenoids. Turning a channel on
+pulses it from two charged capacitors for 100 ms, then leaves it held
+from the buck rail. Turning it off drops that hold. The hold rail
+comes on at the first pass and stays on. The channels stay off until
+one is asked for.
 
-The motherboard sends `SET_SOLENOID`. The handler stores the request
-and replies. The pulse runs later, from `update()`.
+Only one channel pulses at a time. The capacitors charge while they
+are disconnected, and they are given 500 ms between pulses.
 
-## Where it sits
+## What it is for
 
-`main.cpp` constructs `AvrSolenoidPort` and `SolenoidBank`, then passes
-the bank into `ModuleLink`. `loop()` calls `solenoidBank.update(millis())`
-with interrupts off, then `moduleLink.update(modIsLow)`.
+A sprinkler solenoid needs a strong pull-in, then a hold to stay open.
+The capacitor pulse is the pull-in. The buck rail is the hold. After
+15 minutes with no command, every channel turns off.
 
-`setDesired()` and `state()` run from the TWI handler. They do not
-move the switches.
+## Turning a channel on
 
-## What it creates
+A turn-on is remembered as soon as it arrives, and the answer goes
+back at once. The switches move on a later pass.
 
-```text
-SolenoidBank
-  ISolenoidPort    hold rail, S_EN, P_EN, C_S, PULSE_T
-```
+The board waits until 500 ms has passed since startup, or since the
+last pulse let the capacitors go. It then connects both capacitors,
+selects that channel, and fires the pulse for 100 ms. That channel's
+hold closes with the pulse. When the 100 ms ends, the pulse path
+opens and the hold stays closed.
 
-The bank does not create the port. `main.cpp` does. The AVR adapter
-is `AvrSolenoidPort`. Desktop tests use `FakeSolenoidPort`.
+The next channel is the lowest number that is waiting and not yet
+holding. It waits out whatever is left of the 500 ms, then pulses.
+Four channels asked on together are all holding about 1.9 seconds
+later when the capacitors were already charged, or about 2.4 seconds
+from startup.
 
-## One update
+Asking again for a channel that is already holding leaves it held.
+There is no second pulse.
 
-```mermaid
-flowchart TD
-  upd["update(now)"] --> clock["start the clocks, or apply silence"]
-  clock --> rail["hold rail on"]
-  rail --> drop["drop holds that are no longer wanted"]
-  drop --> live{"a pulse is running?"}
-  live -->|wanted off| abort["release the bank and that hold"]
-  live -->|width elapsed| clean["release the bank, leave the hold"]
-  live -->|still running| stop["return"]
-  live -->|no| next{"charge elapsed and a channel is waiting?"}
-  abort --> next
-  clean --> next
-  next -->|yes| fire["select caps, select the channel, fire"]
-  next -->|no| stop
-```
+Until a channel has finished its pulse and is holding, the board
+answers that channel as busy. The request is kept, and the pulse
+still runs.
 
-The capacitors charge while they are off the bank. The wait, when
-there is one, finishes before they are selected. One channel pulses
-at a time. The order and the replies are on the
+## Turning a channel off
+
+A turn-off is remembered and answered off at once. The hold opens on
+the next pass.
+
+If that channel is the one currently pulsing, the pulse is released
+as well and the 500 ms charge wait starts again. Turning off some
+other channel, while a pulse is running, drops only that other hold.
+
+## When commands stop
+
+The 15 minute window starts on the first pass, and again on every
+accepted turn-on or turn-off. A turn-on of a channel that is already
+holding still restarts it. Reading a channel leaves the window where
+it is.
+
+When the window runs out, every channel turns off. A pulse that is
+still running is released the same way as a turn-off.
+
+While a channel should stay on, a fresh command about once a minute
+keeps the window from running out.
+
+Switch order, status bytes, and tests are on the
 [reference](reference/solenoid-bank.md).
-
-## What is stored, and who reads it
-
-Each channel has a desired bit and a holding bit. `setDesired()`
-writes the desired bit. `state()` and the link read both.
-
-`_lastReleaseMs` is the charge clock. It starts on the first
-`update()`, and again when a pulse releases the bank. `_silenceAnchor`
-is the last accepted set, or the first `update()` when none has
-arrived. The link does not read those clocks.
-
-The port stores nothing the bank reads back. The bank writes the
-switch levels.
-
-## See also
-
-- [Solenoid bank reference](reference/solenoid-bank.md) — states, the pulse, silence, tests.
-- [Module link](module-link.md)
-- [Architecture](architecture.md)

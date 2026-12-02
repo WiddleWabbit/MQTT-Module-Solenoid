@@ -107,7 +107,7 @@ Silence is not reported. The holds go off, and the next read says
 
 ## Configuration
 
-The sketch owns the values. They are listed on the
+main owns the values. They are listed on the
 [architecture reference](architecture.md).
 
 | Field | Constant in `main.cpp` | Role |
