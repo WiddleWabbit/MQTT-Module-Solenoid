@@ -1,6 +1,8 @@
 #include <Arduino.h>
 
+#include "AvrEeprom.h"
 #include "AvrSolenoidPort.h"
+#include "AvrSolenoidSense.h"
 #include "AvrTwi0Slave.h"
 #include "ModuleLink.h"
 #include "ModuleProtocol.h"
@@ -87,7 +89,7 @@ const uint16_t MODULE_TYPE = module_protocol::kTypeSolenoidModule;
 
 // Identity firmware bytes are board revision, then firmware revision.
 const uint8_t BOARD_REVISION = 1;
-const uint8_t FIRMWARE_REVISION = 2;
+const uint8_t FIRMWARE_REVISION = 3;
 const uint16_t FIRMWARE_VERSION =
     static_cast<uint16_t>((static_cast<uint16_t>(BOARD_REVISION) << 8) |
                           FIRMWARE_REVISION);
@@ -106,6 +108,47 @@ const uint32_t PULSE_MS = 100;
 // resends that command about once a minute while an output should
 // stay on.
 const uint32_t COMMAND_SILENCE_MS = 15UL * 60UL * 1000UL;
+
+// Hold-current trips, in milliamps. The watcher uses ADC counts.
+// One count is 55/64 mA: internal 1.1 V, 50 mΩ, gain 25.
+const uint16_t BUMP_MILLIAMPS = 20;
+const uint16_t RELEASE_MILLIAMPS = 10;
+const uint16_t SHORT_MILLIAMPS = 690;
+const uint16_t UNDER_CURRENT_MILLIAMPS = 34;
+
+// One conversion is 104 µs. The converter visits only channels that
+// are holding and past the settle. The baseline is the first eight
+// samples, then a 1/256 leak. A rise must stay up for 2 ms and come
+// back within 8 ms. Short and under-current must hold for 30 ms.
+const uint16_t SENSE_SAMPLE_US = 104;
+const uint16_t SENSE_SETTLE_MS = 50;
+const uint16_t BUMP_MIN_MS = 2;
+const uint16_t BUMP_MAX_MS = 8;
+const uint16_t SHORT_LIMIT_MS = 30;
+const uint16_t UNDER_LIMIT_MS = 30;
+const uint8_t SENSE_BASELINE_SHIFT = 8;
+const uint8_t SENSE_SEED_SAMPLES = 8;
+
+/**
+ * Converts milliamps to the nearest ADC count.
+ *
+ * @param milliamps Current in milliamps.
+ * @return Nearest 10-bit count. 1023 is the top of the scale.
+ */
+constexpr uint16_t countsForMilliamps(uint16_t milliamps)
+{
+  return static_cast<uint16_t>(
+      (static_cast<uint32_t>(milliamps) * 64UL + 27UL) / 55UL);
+}
+
+static_assert(countsForMilliamps(BUMP_MILLIAMPS) == 23,
+              "20 mA is 23 counts.");
+static_assert(countsForMilliamps(RELEASE_MILLIAMPS) == 12,
+              "10 mA is 12 counts.");
+static_assert(countsForMilliamps(UNDER_CURRENT_MILLIAMPS) == 40,
+              "34 mA is 40 counts.");
+static_assert(countsForMilliamps(SHORT_MILLIAMPS) == 803,
+              "690 mA is 803 counts.");
 
 static_assert(SOLENOID_COUNT == AvrSolenoidPort::kChannelCount,
               "One hold switch per channel.");
@@ -126,10 +169,15 @@ const uint8_t SOLENOID_PULSE_PINS[AvrSolenoidPort::kChannelCount] = {
 const uint8_t SOLENOID_CAP_PINS[AvrSolenoidPort::kCapacitorCount] = {
   C_S_1_PIN, C_S_2_PIN, C_S_3_PIN
 };
+const uint8_t SOLENOID_SENSE_PINS[SOLENOID_COUNT] = {
+  SNS_1_PIN, SNS_2_PIN, SNS_3_PIN, SNS_4_PIN
+};
 
 AvrTwi0Slave moduleSlave;
 AvrSolenoidPort solenoidPort(SOLENOID_HOLD_PINS, SOLENOID_PULSE_PINS,
                              SOLENOID_CAP_PINS, PULSE_T_PIN, S_PWR_EN_PIN);
+AvrSolenoidSense solenoidSense(SOLENOID_SENSE_PINS, SOLENOID_COUNT);
+AvrEeprom solenoidEeprom;
 const SolenoidConfig solenoidConfig = {
   SOLENOID_COUNT,
   CAPACITOR_COUNT,
@@ -137,7 +185,22 @@ const SolenoidConfig solenoidConfig = {
   PULSE_MS,
   COMMAND_SILENCE_MS
 };
-SolenoidBank solenoidBank(solenoidPort, solenoidConfig);
+const SolenoidSenseConfig solenoidSenseConfig = {
+  SENSE_SAMPLE_US,
+  SENSE_SETTLE_MS,
+  countsForMilliamps(BUMP_MILLIAMPS),
+  BUMP_MIN_MS,
+  BUMP_MAX_MS,
+  countsForMilliamps(RELEASE_MILLIAMPS),
+  countsForMilliamps(SHORT_MILLIAMPS),
+  SHORT_LIMIT_MS,
+  countsForMilliamps(UNDER_CURRENT_MILLIAMPS),
+  UNDER_LIMIT_MS,
+  SENSE_BASELINE_SHIFT,
+  SENSE_SEED_SAMPLES
+};
+SolenoidBank solenoidBank(solenoidPort, solenoidSense, solenoidEeprom,
+                          solenoidConfig, solenoidSenseConfig);
 ModuleLink moduleLink(moduleSlave, solenoidBank, MODULE_TYPE, FIRMWARE_VERSION);
 
 
@@ -147,10 +210,11 @@ ModuleLink moduleLink(moduleSlave, solenoidBank, MODULE_TYPE, FIRMWARE_VERSION);
  * Holds every solenoid path off, then tells the motherboard this
  * module is seated. The switches are driven low before SNS, so the
  * host does not see the board until the high-side switches and the
- * solenoid rail are off. MOD is an input with pull-up. Sense pins
- * are inputs. The ISP header and reset pin are left alone. The
- * slave stays off until MOD is low. The hold rail stays off until
- * the first loop turns it on.
+ * solenoid rail are off. MOD is an input with pull-up. The current
+ * sense pins are inputs, and the converter is enabled before SNS
+ * goes low. The ISP header and reset pin are left alone. The slave
+ * stays off until MOD is low. The hold rail stays off until the
+ * first loop turns it on.
  *
  * @return Nothing.
  */
@@ -166,6 +230,7 @@ void setup()
   for (uint8_t index = 0; index < sensePinCount; index++) {
     pinMode(sensePins[index], INPUT);
   }
+  solenoidSense.begin();
 
   pinMode(SNS_PIN, OUTPUT);
   digitalWrite(SNS_PIN, LOW);

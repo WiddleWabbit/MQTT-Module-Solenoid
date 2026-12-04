@@ -8,6 +8,7 @@ what and what one pass does.
 
 - [Architecture](architecture.md) — pins, the pass, and the image build.
 - [Solenoid bank](solenoid-bank.md) — the pulse, the hold, silence, and the desktop tests.
+- [Solenoid current](solenoid-current.md) — the trips, the stored reason, and the desktop tests.
 - [Module link](module-link.md) — MOD gate, commands, and the desktop tests.
 - [Slave port](slave-port.md) — TWI0, `TWAR`, and the fake.
 

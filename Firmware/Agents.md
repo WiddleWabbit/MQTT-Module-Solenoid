@@ -44,7 +44,7 @@ A hardware port is a seam when it has two adapters: the AVR driver and a desktop
 
 A handler that runs in the TWI interrupt finishes inside `kClockStretchMaxMs`. The TWI driver attaches one protocol handler.
 
-Pins stay in `main.cpp`. The motherboard bus is this chip's TWI0: PC4 is SDA and PC5 is SCL. MiniCore numbers those 18 and 19. `Wire` takes no pin arguments. This slave stays on TWI0. There is no second I2C bus. Channel sense and the INA186 outputs use the internal ADC. `setup()` drives SNS low so the host sees the board seated, drives each solenoid enable, pulse enable, and the solenoid-power enable low so those outputs stay off, and leaves MOD as an input. The link module owns the unconfigured-address gate. main passes the MOD level in.
+Pins stay in `main.cpp`. The motherboard bus is this chip's TWI0: PC4 is SDA and PC5 is SCL. MiniCore numbers those 18 and 19. `Wire` takes no pin arguments. This slave stays on TWI0. There is no second I2C bus. Channel sense and the INA186 outputs use the internal ADC. A current fault stays in EEPROM until the reset command, and it is kept across a reset and a loss of power. `setup()` drives SNS low so the host sees the board seated, drives each solenoid enable, pulse enable, and the solenoid-power enable low so those outputs stay off, and leaves MOD as an input. The link module owns the unconfigured-address gate. main passes the MOD level in.
 
 Sources in a library root are compiled when one of its headers is included. Sources in a subfolder are compiled only when `platformio.ini` names that library in `lib_deps`. An include path does not compile them.
 

@@ -3,8 +3,10 @@
 #include "ModuleLink.h"
 #include "ModuleProtocol.h"
 #include "SolenoidBank.h"
+#include "fakes/FakeEeprom.h"
 #include "fakes/FakeModuleSlavePort.h"
 #include "fakes/FakeSolenoidPort.h"
+#include "fakes/FakeSolenoidSense.h"
 
 namespace
 {
@@ -16,17 +18,41 @@ constexpr uint16_t kTestFirmwareVersion = 1;
  * Settings for the bank the link tests share. The sequence tests
  * use their own shorter windows.
  *
- * @return Four channels, two capacitors, 500 ms charge, 100 ms pulse,
- *         and a 15 minute silence window.
+ * @param channelCount Channels the bank reports.
+ * @return That many channels, two capacitors, 500 ms charge, 100 ms
+ *         pulse, and a 15 minute silence window.
  */
-SolenoidConfig solenoidConfigForLink()
+SolenoidConfig solenoidConfigForLink(uint8_t channelCount = 4)
 {
   SolenoidConfig config;
-  config.channelCount = 4;
+  config.channelCount = channelCount;
   config.capacitorCount = 2;
   config.chargeMs = 500;
   config.pulseMs = 100;
   config.commandSilenceMs = 15UL * 60UL * 1000UL;
+  return config;
+}
+
+/**
+ * Sense settings that do not trip unless a test pushes samples.
+ *
+ * @return Counts and times for an idle watch.
+ */
+SolenoidSenseConfig idleSenseConfig()
+{
+  SolenoidSenseConfig config;
+  config.sampleUs = 104;
+  config.settleMs = 50;
+  config.bumpCounts = 23;
+  config.bumpMinMs = 2;
+  config.bumpMaxMs = 8;
+  config.releaseCounts = 12;
+  config.shortCounts = 803;
+  config.shortLimitMs = 30;
+  config.underCounts = 40;
+  config.underLimitMs = 30;
+  config.baselineShift = 8;
+  config.seedSamples = 8;
   return config;
 }
 
@@ -37,6 +63,8 @@ struct Board
 {
   FakeModuleSlavePort port;
   FakeSolenoidPort outputs;
+  FakeSolenoidSense sense;
+  FakeEeprom eeprom;
   SolenoidBank bank;
   ModuleLink link;
 
@@ -45,10 +73,18 @@ struct Board
    *
    * @param typeId Type id supplied to the link.
    * @param firmwareVersion Firmware version supplied to the link.
+   * @param image EEPROM prefix, or nullptr for a blank image.
+   * @param imageLength Bytes to copy from image.
+   * @param channelCount Channels the bank reports.
    */
   explicit Board(uint16_t typeId = kTestType,
-                 uint16_t firmwareVersion = kTestFirmwareVersion)
-    : bank(outputs, solenoidConfigForLink()),
+                 uint16_t firmwareVersion = kTestFirmwareVersion,
+                 const uint8_t* image = nullptr,
+                 uint16_t imageLength = 0,
+                 uint8_t channelCount = 4)
+    : eeprom(image, imageLength),
+      bank(outputs, sense, eeprom, solenoidConfigForLink(channelCount),
+           idleSenseConfig()),
       link(port, bank, typeId, firmwareVersion)
   {
   }
@@ -388,7 +424,7 @@ void testSetAddressRejectsBadCrcAndIllegalAddresses()
 /**
  * Commands this board does not implement are unknown. A short frame,
  * a mismatched length, a bad CRC, a PING with a payload, and an empty
- * SET_ADDRESS are rejected.
+ * SET_ADDRESS are rejected. Echo stays unknown.
  *
  * @return Nothing.
  */
@@ -399,9 +435,6 @@ void testUnknownCommandAndMalformedFrames()
 
   const uint8_t echoByte = 0x5A;
   writeCommand(board.port, module_protocol::kCmdEcho, &echoByte, 1);
-  expectReply(board.port, module_protocol::kStatusUnknownCmd, nullptr, 0);
-
-  writeCommand(board.port, module_protocol::kCmdGetFault, nullptr, 0);
   expectReply(board.port, module_protocol::kStatusUnknownCmd, nullptr, 0);
   TEST_ASSERT_EQUAL(0, board.port.setAddressCount);
 
@@ -575,6 +608,100 @@ void testSolenoidCountWhilePulsing()
 }
 
 /**
+ * A clear bank lists one empty record per channel.
+ *
+ * @return Nothing.
+ */
+void testGetFaultWhenClear()
+{
+  Board board;
+  board.link.update(true);
+
+  const uint8_t fault[] = {0, 0, 0, 1, 0, 2, 0, 3};
+  writeCommand(board.port, module_protocol::kCmdGetFault, nullptr, 0);
+  expectReply(board.port, module_protocol::kStatusOk, fault, 8);
+}
+
+/**
+ * A stored dropout is reported, a turn-on stays off, and reset
+ * clears the RAM reason. A bad reset is refused.
+ *
+ * @return Nothing.
+ */
+void testFaultFramesAndReset()
+{
+  const uint8_t image[] = {
+    0xFF, 0xFF,
+    module_protocol::kSolenoidFaultDropout,
+    static_cast<uint8_t>(~module_protocol::kSolenoidFaultDropout)
+  };
+  Board board(kTestType, kTestFirmwareVersion, image, 4);
+  board.link.update(true);
+
+  const uint8_t fault[] = {
+    0, 0,
+    module_protocol::kSolenoidFaultDropout, 1,
+    0, 2,
+    0, 3
+  };
+  writeCommand(board.port, module_protocol::kCmdGetFault, nullptr, 0);
+  expectReply(board.port, module_protocol::kStatusOk, fault, 8);
+
+  const uint8_t index = 1;
+  const uint8_t faulted[] = {1, module_protocol::kSolenoidStateFault};
+  writeCommand(board.port, module_protocol::kCmdGetSolenoidState, &index, 1);
+  expectReply(board.port, module_protocol::kStatusOk, faulted, 2);
+
+  const uint8_t setOn[] = {1, module_protocol::kSolenoidStateOn};
+  writeCommand(board.port, module_protocol::kCmdSetSolenoid, setOn, 2);
+  expectReply(board.port, module_protocol::kStatusOk, faulted, 2);
+  TEST_ASSERT_FALSE(board.outputs.hold[1]);
+
+  const uint8_t setOff[] = {1, module_protocol::kSolenoidStateOff};
+  writeCommand(board.port, module_protocol::kCmdSetSolenoid, setOff, 2);
+  expectReply(board.port, module_protocol::kStatusOk, faulted, 2);
+
+  const uint8_t off[] = {1, module_protocol::kSolenoidStateOff};
+  writeCommand(board.port, module_protocol::kCmdResetSolenoid, &index, 1);
+  expectReply(board.port, module_protocol::kStatusOk, off, 2);
+
+  const uint8_t cleared[] = {0, 0, 0, 1, 0, 2, 0, 3};
+  writeCommand(board.port, module_protocol::kCmdGetFault, nullptr, 0);
+  expectReply(board.port, module_protocol::kStatusOk, cleared, 8);
+
+  const uint8_t missing = 4;
+  writeCommand(board.port, module_protocol::kCmdResetSolenoid, &missing, 1);
+  expectReply(board.port, module_protocol::kStatusBadLength, nullptr, 0);
+
+  writeCommand(board.port, module_protocol::kCmdResetSolenoid, nullptr, 0);
+  expectReply(board.port, module_protocol::kStatusBadLength, nullptr, 0);
+
+  const uint8_t two[] = {1, 0};
+  writeCommand(board.port, module_protocol::kCmdResetSolenoid, two, 2);
+  expectReply(board.port, module_protocol::kStatusBadLength, nullptr, 0);
+}
+
+/**
+ * GET_FAULT rejects a payload. A list that would not fit is unsupported.
+ *
+ * @return Nothing.
+ */
+void testGetFaultRejectsPayloadAndOversize()
+{
+  Board board;
+  board.link.update(true);
+
+  const uint8_t extra = 0x00;
+  writeCommand(board.port, module_protocol::kCmdGetFault, &extra, 1);
+  expectReply(board.port, module_protocol::kStatusBadLength, nullptr, 0);
+
+  Board wide(kTestType, kTestFirmwareVersion, nullptr, 0, 16);
+  wide.link.update(true);
+  writeCommand(wide.port, module_protocol::kCmdGetFault, nullptr, 0);
+  expectReply(wide.port, module_protocol::kStatusUnsupported, nullptr, 0);
+}
+
+/**
  * Runs the solenoid-bank cases. Defined in test_solenoid.cpp.
  *
  * @return Nothing.
@@ -582,7 +709,15 @@ void testSolenoidCountWhilePulsing()
 void runSolenoidTests();
 
 /**
- * Desktop test entry. Runs the link cases and the solenoid cases.
+ * Runs the current-watcher cases. Defined in test_solenoid_current.cpp.
+ *
+ * @return Nothing.
+ */
+void runSolenoidCurrentTests();
+
+/**
+ * Desktop test entry. Runs the link cases, the bank cases, and the
+ * current-watcher cases.
  *
  * @return Unity result.
  */
@@ -602,6 +737,10 @@ int main()
   RUN_TEST(testEnumerationSequence);
   RUN_TEST(testSolenoidFramesAndRejects);
   RUN_TEST(testSolenoidCountWhilePulsing);
+  RUN_TEST(testGetFaultWhenClear);
+  RUN_TEST(testFaultFramesAndReset);
+  RUN_TEST(testGetFaultRejectsPayloadAndOversize);
   runSolenoidTests();
+  runSolenoidCurrentTests();
   return UNITY_END();
 }

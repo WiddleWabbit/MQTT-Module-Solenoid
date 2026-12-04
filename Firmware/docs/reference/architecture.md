@@ -15,23 +15,26 @@ calls the bank and the link once per pass.
 `MOD_PIN` and calls `ModuleLink::update`.
 
 The objects are `moduleSlave` (`AvrTwi0Slave`), `solenoidPort`
-(`AvrSolenoidPort`), `solenoidBank` (`SolenoidBank`), and `moduleLink`
-(`ModuleLink`).
+(`AvrSolenoidPort`), `solenoidSense` (`AvrSolenoidSense`),
+`solenoidEeprom` (`AvrEeprom`), `solenoidBank` (`SolenoidBank`), and
+`moduleLink` (`ModuleLink`). The bank owns the current watcher.
 
 ## States
 
 main has no mode of its own. Pulse, hold, and silence are the
 bank's states, on the [solenoid bank reference](solenoid-bank.md).
-Listening, assignment, and replies are the link's states, on the
+Current faults are on the
+[solenoid current reference](solenoid-current.md). Listening,
+assignment, and replies are the link's states, on the
 [module link reference](module-link.md).
 
 ## Sequences
 
 1. Construction registers the master-write handler. The slave stays off. The bank does not touch the pins.
 2. `setup` calls `solenoidPort.begin()`. That drives `S_EN_1_PIN` through `S_EN_4_PIN`, `P_EN_1_PIN` through `P_EN_4_PIN`, `C_S_1_PIN` through `C_S_3_PIN`, `PULSE_T_PIN`, and `S_PWR_EN_PIN` low, then sets each as an output. Those go low before SNS.
-3. `setup` sets `S_PWR_PG_PIN` and `SNS_1_PIN` through `SNS_4_PIN` as inputs. The ISP header and the reset pin are left alone.
-4. `setup` sets `SNS_PIN` as an output driven low and `MOD_PIN` as an input with pull-up.
-5. Each `loop` calls `solenoidBank.update(millis())` with interrupts off, then reads `MOD_PIN` and calls the link. The calls return without waiting. The first update turns the hold rail on. A channel turns on only after `SET_SOLENOID`.
+3. `setup` sets `S_PWR_PG_PIN` and `SNS_1_PIN` through `SNS_4_PIN` as inputs, then calls `solenoidSense.begin()`. The ISP header and the reset pin are left alone.
+4. `setup` sets `SNS_PIN` as an output driven low and `MOD_PIN` as an input with pull-up. The converter is already enabled.
+5. Each `loop` calls `solenoidBank.update(millis())` with interrupts off, then reads `MOD_PIN` and calls the link. The calls return without waiting. The first update turns the hold rail on. A channel turns on only after `SET_SOLENOID`. That update also arms the current watch for channels that are holding and settled.
 
 The host holds MOD low for `kModGateMaxMs` (5 ms). Because `loop` does
 not block, the unconfigured address is enabled on the pass that sees
@@ -65,10 +68,10 @@ bank page names the fields and points here for the values.
 | `P_EN_4_PIN` | 24 | PE1 | Channel 4 pulse select. Driven low in `begin()`, then by the bank |
 | `S_PWR_EN_PIN` | 20 | PB6 | Hold-rail enable. Driven low in `begin()`. The first loop turns it on. A 10 kΩ pull-up holds the rail on until this pin is low |
 | `S_PWR_PG_PIN` | 21 | PB7 | Hold-rail power-good. Input, unused |
-| `SNS_1_PIN` | 14 | PC0 | Channel 1 current sense. Input, unused |
-| `SNS_2_PIN` | 15 | PC1 | Channel 2 current sense. Input, unused |
-| `SNS_3_PIN` | 16 | PC2 | Channel 3 current sense. Input, unused |
-| `SNS_4_PIN` | 17 | PC3 | Channel 4 current sense. Input, unused |
+| `SNS_1_PIN` | 14 | PC0 | Channel 1 current sense. ADC0. Input, then the watcher |
+| `SNS_2_PIN` | 15 | PC1 | Channel 2 current sense. ADC1. Input, then the watcher |
+| `SNS_3_PIN` | 16 | PC2 | Channel 3 current sense. ADC2. Input, then the watcher |
+| `SNS_4_PIN` | 17 | PC3 | Channel 4 current sense. ADC3. Input, then the watcher |
 | `C_S_1_PIN` | 9 | PB1 | Capacitor 1 into the bank. Driven low in `begin()`, then by the bank |
 | `C_S_2_PIN` | 8 | PB0 | Capacitor 2 into the bank. Driven low in `begin()`, then by the bank |
 | `C_S_3_PIN` | 7 | PD7 | Capacitor 3 into the bank. Driven low in `begin()`. Stays off at the fitted count |
@@ -78,13 +81,28 @@ bank page names the fields and points here for the values.
 | `SCK_PIN` | 13 | PB5 | ISP. Left alone |
 | `MODULE_TYPE` | `kTypeSolenoidModule` | | Reported by `GET_IDENTITY` |
 | `BOARD_REVISION` | 1 | | High byte of the `GET_IDENTITY` firmware word |
-| `FIRMWARE_REVISION` | 2 | | Low byte of the `GET_IDENTITY` firmware word |
-| `FIRMWARE_VERSION` | `0x0102` | | `BOARD_REVISION`, then `FIRMWARE_REVISION` |
+| `FIRMWARE_REVISION` | 3 | | Low byte of the `GET_IDENTITY` firmware word |
+| `FIRMWARE_VERSION` | `0x0103` | | `BOARD_REVISION`, then `FIRMWARE_REVISION` |
 | `SOLENOID_COUNT` | 4 | | Channels reported to the host |
 | `CAPACITOR_COUNT` | 2 | | `C_S_1` and `C_S_2`. Zero would close the hold and skip the pulse |
 | `CAP_CHARGE_MS` | 500 | | Idle time before the next pulse |
 | `PULSE_MS` | 100 | | How long `PULSE_T` stays on |
 | `COMMAND_SILENCE_MS` | 15 minutes | | `15UL * 60UL * 1000UL`. Off after the last accepted set |
+| `BUMP_MILLIAMPS` | 20 | | Rise above the hold baseline. 23 counts |
+| `RELEASE_MILLIAMPS` | 10 | | How close the return must come. 12 counts |
+| `SHORT_MILLIAMPS` | 690 | | Short level. 803 counts |
+| `UNDER_CURRENT_MILLIAMPS` | 34 | | Under-current level. 40 counts |
+| `SENSE_SAMPLE_US` | 104 | | One ADC conversion |
+| `SENSE_SETTLE_MS` | 50 | | Wait after the hold bit before watching |
+| `BUMP_MIN_MS` | 2 | | Rise must stay up this long |
+| `BUMP_MAX_MS` | 8 | | Return window from the start of the rise |
+| `SHORT_LIMIT_MS` | 30 | | Short must hold this long |
+| `UNDER_LIMIT_MS` | 30 | | Under-current must hold this long |
+| `SENSE_BASELINE_SHIFT` | 8 | | Baseline leak, one part in 256 |
+| `SENSE_SEED_SAMPLES` | 8 | | Samples averaged into the baseline |
+
+`countsForMilliamps` is `(milliamps * 64 + 27) / 55`. The current
+page owns that scale.
 
 `kTypeSolenoidModule` is `0x0100` in `ModuleProtocol.h`.
 
@@ -96,7 +114,8 @@ save. The avrdude lines are in the firmware `README.md`.
 ## Tests
 
 Desktop cases and the command that runs them are on the
-[solenoid bank reference](solenoid-bank.md) and the
+[solenoid bank reference](solenoid-bank.md), the
+[solenoid current reference](solenoid-current.md), and the
 [module link reference](module-link.md).
 
 The image build is:

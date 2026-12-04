@@ -8,11 +8,17 @@
  * touch the pins, because globals run before the chip is ready.
  *
  * @param port Hold rail and the channel, capacitor, and pulse switches.
+ * @param sense Current samples. Started by main, not by the bank.
+ * @param eeprom Fault image. Two bytes per channel from address 0.
  * @param config Counts and times. Copied. Counts above the board's
  *        switches are clamped.
+ * @param senseConfig Current thresholds. Copied into the watcher.
  */
-SolenoidBank::SolenoidBank(ISolenoidPort& port, const SolenoidConfig& config)
+SolenoidBank::SolenoidBank(ISolenoidPort& port, ISolenoidSense& sense,
+                           IEeprom& eeprom, const SolenoidConfig& config,
+                           const SolenoidSenseConfig& senseConfig)
   : _port(port),
+    _current(sense, eeprom, config.channelCount, senseConfig),
     _channelCount(config.channelCount),
     _capacitorCount(config.capacitorCount),
     _chargeMs(config.chargeMs),
@@ -57,9 +63,13 @@ SolenoidBank::SolenoidBank(ISolenoidPort& port, const SolenoidConfig& config)
 void SolenoidBank::update(uint32_t nowMs)
 {
   _openClock(nowMs);
+  _applyFaults();
   _port.setHoldRail(true);
   _dropReleasedHolds();
   _advance(nowMs);
+  _current.update(nowMs, _holding);
+  _applyFaults();
+  _dropReleasedHolds();
 }
 
 /**
@@ -73,9 +83,10 @@ uint8_t SolenoidBank::count() const
 }
 
 /**
- * Reports one channel. Off when it is not wanted. On when the hold
- * is committed. Busy when it is wanted and the pulse has not
- * finished. Rejected when the index is outside the count.
+ * Reports one channel. Fault when a current fault is latched. Off
+ * when it is not wanted. On when the hold is committed. Busy when
+ * it is wanted and the pulse has not finished. Rejected when the
+ * index is outside the count.
  *
  * @param index Zero-based channel.
  * @return Access and, when Ok, the wire state.
@@ -88,9 +99,10 @@ SolenoidView SolenoidBank::state(uint8_t index) const
 /**
  * Stores on or off for one channel and restarts the silence window.
  * Off is Ok immediately. On is Busy until the pulse has cleaned up,
- * or Ok when that channel is already holding. A bad index or a
- * level other than off or on is Rejected and does not restart the
- * window.
+ * or Ok when that channel is already holding. A faulted channel
+ * answers fault and does not store the level or restart the
+ * window. A bad index or a level other than off or on is Rejected
+ * and does not restart the window.
  *
  * @param index Zero-based channel.
  * @param level kSolenoidStateOff or kSolenoidStateOn.
@@ -110,9 +122,46 @@ SolenoidView SolenoidBank::setDesired(uint8_t index, uint8_t level)
   {
     return rejected;
   }
+  if (_current.reason(index) != module_protocol::kFaultNone)
+  {
+    return _view(index);
+  }
   _desired[index] = level == module_protocol::kSolenoidStateOn;
   _silenceRestarted = true;
   return _view(index);
+}
+
+/**
+ * Clears one channel's fault and leaves it off. The pin drops on
+ * the next update. The silence window stays where it is. A bad
+ * index is Rejected.
+ *
+ * @param index Zero-based channel.
+ * @return Access and, when Ok, the wire state.
+ */
+SolenoidView SolenoidBank::reset(uint8_t index)
+{
+  SolenoidView rejected;
+  rejected.access = SolenoidAccess::Rejected;
+  rejected.state = module_protocol::kSolenoidStateOff;
+  if (index >= _channelCount)
+  {
+    return rejected;
+  }
+  _current.reset(index);
+  _desired[index] = false;
+  return _view(index);
+}
+
+/**
+ * Writes the GET_FAULT payload. One record per channel.
+ *
+ * @param dest Destination. Not retained.
+ * @return Payload length in bytes.
+ */
+uint8_t SolenoidBank::readFault(uint8_t* dest) const
+{
+  return _current.readFault(dest);
 }
 
 
@@ -311,6 +360,12 @@ SolenoidView SolenoidBank::_view(uint8_t index) const
   {
     return view;
   }
+  if (_current.reason(index) != module_protocol::kFaultNone)
+  {
+    view.access = SolenoidAccess::Ok;
+    view.state = module_protocol::kSolenoidStateFault;
+    return view;
+  }
   if (!_desired[index])
   {
     view.access = SolenoidAccess::Ok;
@@ -324,4 +379,20 @@ SolenoidView SolenoidBank::_view(uint8_t index) const
   }
   view.access = SolenoidAccess::Busy;
   return view;
+}
+
+/**
+ * Clears the desired bit on every faulted channel.
+ *
+ * @return Nothing.
+ */
+void SolenoidBank::_applyFaults()
+{
+  for (uint8_t index = 0; index < _channelCount; ++index)
+  {
+    if (_current.reason(index) != module_protocol::kFaultNone)
+    {
+      _desired[index] = false;
+    }
+  }
 }

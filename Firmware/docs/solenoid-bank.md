@@ -67,5 +67,15 @@ still running is released the same way as a turn-off.
 While a channel should stay on, a fresh command about once a minute
 keeps the window from running out.
 
+## When the hold current faults
+
+A confirmed fault opens that channel's hold on the same pass and
+leaves the other channels alone. The channel is not pulsed again.
+Asking for it does not turn it on, and it does not restart the 15
+minute window. Turning it off does not clear the fault. The fault
+stays until a reset command, including across a reset and a power
+loss. What counts as a fault is on the
+[solenoid current](solenoid-current.md) page.
+
 Switch order, status bytes, and tests are on the
 [reference](reference/solenoid-bank.md).

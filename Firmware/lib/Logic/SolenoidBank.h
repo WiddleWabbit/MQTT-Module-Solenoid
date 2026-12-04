@@ -2,8 +2,11 @@
 
 #include <stdint.h>
 
+#include "IEeprom.h"
 #include "ISolenoidPort.h"
+#include "ISolenoidSense.h"
 #include "ModuleProtocol.h"
+#include "SolenoidCurrent.h"
 
 /**
  * Product settings for the solenoid bank. main owns the values.
@@ -50,10 +53,12 @@ struct SolenoidView
  * the selected capacitors into one channel, then leaves the hold
  * switch on. Turn-off drops that hold. One pulse runs at a time.
  * The hold rail turns on at the first update and stays on.
+ * A latched current fault opens that channel and keeps it off
+ * until reset.
  *
- * count, state, and setDesired may run from the TWI interrupt.
- * update runs from the main loop with interrupts off. No Arduino
- * types.
+ * count, state, setDesired, reset, and readFault may run from the
+ * TWI interrupt. update runs from the main loop with interrupts
+ * off. No Arduino types.
  */
 class SolenoidBank
 {
@@ -65,10 +70,15 @@ public:
    * not touch the pins, because globals run before the chip is ready.
    *
    * @param port Hold rail and the channel, capacitor, and pulse switches.
+   * @param sense Current samples. Started by main, not by the bank.
+   * @param eeprom Fault image. Two bytes per channel from address 0.
    * @param config Counts and times. Copied. Counts above the board's
    *        switches are clamped.
+   * @param senseConfig Current thresholds. Copied into the watcher.
    */
-  SolenoidBank(ISolenoidPort& port, const SolenoidConfig& config);
+  SolenoidBank(ISolenoidPort& port, ISolenoidSense& sense, IEeprom& eeprom,
+               const SolenoidConfig& config,
+               const SolenoidSenseConfig& senseConfig);
 
   /**
    * Copying would share the port without a second owner.
@@ -104,9 +114,10 @@ public:
   uint8_t count() const;
 
   /**
-   * Reports one channel. Off when it is not wanted. On when the hold
-   * is committed. Busy when it is wanted and the pulse has not
-   * finished. Rejected when the index is outside the count.
+   * Reports one channel. Fault when a current fault is latched. Off
+   * when it is not wanted. On when the hold is committed. Busy when
+   * it is wanted and the pulse has not finished. Rejected when the
+   * index is outside the count.
    *
    * @param index Zero-based channel.
    * @return Access and, when Ok, the wire state.
@@ -116,15 +127,34 @@ public:
   /**
    * Stores on or off for one channel and restarts the silence window.
    * Off is Ok immediately. On is Busy until the pulse has cleaned up,
-   * or Ok when that channel is already holding. A bad index or a
-   * level other than off or on is Rejected and does not restart the
-   * window.
+   * or Ok when that channel is already holding. A faulted channel
+   * answers fault and does not store the level or restart the
+   * window. A bad index or a level other than off or on is Rejected
+   * and does not restart the window.
    *
    * @param index Zero-based channel.
    * @param level kSolenoidStateOff or kSolenoidStateOn.
    * @return Access and, when Ok, the wire state.
    */
   SolenoidView setDesired(uint8_t index, uint8_t level);
+
+  /**
+   * Clears one channel's fault and leaves it off. The pin drops on
+   * the next update. The silence window stays where it is. A bad
+   * index is Rejected.
+   *
+   * @param index Zero-based channel.
+   * @return Access and, when Ok, the wire state.
+   */
+  SolenoidView reset(uint8_t index);
+
+  /**
+   * Writes the GET_FAULT payload. One record per channel.
+   *
+   * @param dest Destination. Not retained.
+   * @return Payload length in bytes.
+   */
+  uint8_t readFault(uint8_t* dest) const;
 
 private:
   enum class Phase : uint8_t
@@ -202,7 +232,15 @@ private:
    */
   SolenoidView _view(uint8_t index) const;
 
+  /**
+   * Clears the desired bit on every faulted channel.
+   *
+   * @return Nothing.
+   */
+  void _applyFaults();
+
   ISolenoidPort& _port;
+  SolenoidCurrent _current;
   uint8_t _channelCount;
   uint8_t _capacitorCount;
   uint32_t _chargeMs;

@@ -32,7 +32,7 @@ command whose check does not match, leaves the board at `0x0A`.
 Ping asks if the board is there. The answer is simply ok.
 
 Identity reports a solenoid module, protocol version 1, board revision
-1, and firmware revision 2.
+1, and firmware revision 3.
 
 The solenoid count is 4, including while a channel is pulsing. A
 solenoid read, turn-on, or turn-off is stored or answered at once. The
@@ -41,8 +41,9 @@ it is holding. Until then, including during its pulse, the board
 answers that channel as busy. The pulse timings are on the
 [solenoid bank](solenoid-bank.md) page.
 
-Echo and fault are answered as unknown. Any other command this board
-does not implement is answered the same way.
+A fault read lists one reason for each channel. A reset command
+clears one channel and answers off. Echo is answered as unknown. Any
+other command this board does not implement is answered the same way.
 
 A command that is the wrong size is refused. A refused address command
 sends no answer and leaves the address unchanged. Other refusals send

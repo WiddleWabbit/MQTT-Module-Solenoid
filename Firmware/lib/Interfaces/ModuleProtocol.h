@@ -106,18 +106,27 @@ constexpr uint8_t kSensorFaultOvercurrent = 1;
 
 // Solenoid module (type 0x0100) commands. Other types are not required
 // to implement these. Indexes are 0-based. State bytes are
-// kSolenoidStateOff, kSolenoidStateOn, and kSolenoidStateDisconnected.
-// SET_SOLENOID accepts only off or on.
+// kSolenoidStateOff, kSolenoidStateOn, kSolenoidStateDisconnected,
+// and kSolenoidStateFault. SET_SOLENOID accepts only off or on.
+// RESET_SOLENOID carries one index and clears that channel's fault.
+// GET_FAULT reasons are kSolenoidFaultDropout, kSolenoidFaultShort,
+// and kSolenoidFaultUndercurrent. Reason 0 is no fault.
 constexpr uint8_t kCmdGetSolenoidCount = 0x50;
 constexpr uint8_t kCmdGetSolenoidState = 0x51;
 constexpr uint8_t kCmdSetSolenoid = 0x52;
+constexpr uint8_t kCmdResetSolenoid = 0x53;
 constexpr uint8_t kMaxSolenoidsPerModule = 16;
 constexpr uint8_t kSolenoidCountPayloadLen = 1;
 constexpr uint8_t kSolenoidStatePayloadLen = 2;
 constexpr uint8_t kSolenoidSetPayloadLen = 2;
+constexpr uint8_t kSolenoidResetPayloadLen = 1;
 constexpr uint8_t kSolenoidStateOff = 0;
 constexpr uint8_t kSolenoidStateOn = 1;
 constexpr uint8_t kSolenoidStateDisconnected = 2;
+constexpr uint8_t kSolenoidStateFault = 3;
+constexpr uint8_t kSolenoidFaultDropout = 1;
+constexpr uint8_t kSolenoidFaultShort = 2;
+constexpr uint8_t kSolenoidFaultUndercurrent = 3;
 
 // Pump module (type 0x0300) commands. Other types are not required to
 // implement these. One pump per module. State bytes are

@@ -138,6 +138,26 @@ void ModuleLink::_handleCommand(uint8_t command, const uint8_t* payload,
 {
   switch (command)
   {
+    case module_protocol::kCmdGetFault:
+      if (payloadLen != 0)
+      {
+        _replyStatus(module_protocol::kStatusBadLength);
+        return;
+      }
+      {
+        const uint8_t records = _bank.count();
+        if (records > module_protocol::kMaxPayload /
+                          module_protocol::kFaultRecordLen)
+        {
+          _replyStatus(module_protocol::kStatusUnsupported);
+          return;
+        }
+        uint8_t fault[module_protocol::kMaxPayload];
+        const uint8_t length = _bank.readFault(fault);
+        _replyPayload(module_protocol::kStatusOk, fault, length);
+      }
+      return;
+
     case module_protocol::kCmdPing:
       if (payloadLen != 0)
       {
@@ -217,6 +237,15 @@ void ModuleLink::_handleCommand(uint8_t command, const uint8_t* payload,
         return;
       }
       _replySolenoid(payload[0], _bank.setDesired(payload[0], payload[1]));
+      return;
+
+    case module_protocol::kCmdResetSolenoid:
+      if (payloadLen != module_protocol::kSolenoidResetPayloadLen)
+      {
+        _replyStatus(module_protocol::kStatusBadLength);
+        return;
+      }
+      _replySolenoid(payload[0], _bank.reset(payload[0]));
       return;
 
     default:

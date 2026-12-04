@@ -2,13 +2,58 @@
 
 #include "ModuleProtocol.h"
 #include "SolenoidBank.h"
+#include "fakes/FakeEeprom.h"
 #include "fakes/FakeSolenoidPort.h"
+#include "fakes/FakeSolenoidSense.h"
 
 namespace
 {
 
 const uint8_t kOn = module_protocol::kSolenoidStateOn;
 const uint8_t kOff = module_protocol::kSolenoidStateOff;
+const uint8_t kFault = module_protocol::kSolenoidStateFault;
+
+/**
+ * Sense settings that do not trip unless a test pushes samples.
+ *
+ * @return Counts and times for an idle watch.
+ */
+SolenoidSenseConfig idleSenseConfig()
+{
+  SolenoidSenseConfig config;
+  config.sampleUs = 104;
+  config.settleMs = 50;
+  config.bumpCounts = 23;
+  config.bumpMinMs = 2;
+  config.bumpMaxMs = 8;
+  config.releaseCounts = 12;
+  config.shortCounts = 803;
+  config.shortLimitMs = 30;
+  config.underCounts = 40;
+  config.underLimitMs = 30;
+  config.baselineShift = 8;
+  config.seedSamples = 8;
+  return config;
+}
+
+/**
+ * One millisecond per sample and no settle, so a test can finish
+ * a bump in one bank step.
+ *
+ * @return Counts and times for an injected waveform.
+ */
+SolenoidSenseConfig fastSenseConfig()
+{
+  SolenoidSenseConfig config = idleSenseConfig();
+  config.sampleUs = 1000;
+  config.settleMs = 0;
+  config.seedSamples = 1;
+  config.bumpCounts = 20;
+  config.releaseCounts = 5;
+  config.shortCounts = 400;
+  config.underCounts = 10;
+  return config;
+}
 
 /**
  * One bank and the fake port it drives. Boot is the first update.
@@ -16,7 +61,10 @@ const uint8_t kOff = module_protocol::kSolenoidStateOff;
 struct Rig
 {
   FakeSolenoidPort port;
+  FakeSolenoidSense sense;
+  FakeEeprom eeprom;
   SolenoidConfig config;
+  SolenoidSenseConfig senseConfig;
   SolenoidBank bank;
 
   /**
@@ -26,14 +74,55 @@ struct Rig
    * @param chargeMs Idle time required before a pulse.
    * @param pulseMs How long the pulse tie stays on.
    * @param silenceMs Window after the last accepted set.
+   * @param sense Current thresholds. Null uses idleSenseConfig.
+   * @param image EEPROM prefix, or nullptr for a blank image.
+   * @param imageLength Bytes to copy from image.
    */
   explicit Rig(uint8_t capacitors = 2, uint32_t chargeMs = 500,
-               uint32_t pulseMs = 100, uint32_t silenceMs = 60000)
-    : config{4, capacitors, chargeMs, pulseMs, silenceMs},
-      bank(port, config)
+               uint32_t pulseMs = 100, uint32_t silenceMs = 60000,
+               const SolenoidSenseConfig* sense = nullptr,
+               const uint8_t* image = nullptr,
+               uint16_t imageLength = 0)
+    : eeprom(image, imageLength),
+      config{4, capacitors, chargeMs, pulseMs, silenceMs},
+      senseConfig(sense == nullptr ? idleSenseConfig() : *sense),
+      bank(port, this->sense, eeprom, config, senseConfig)
   {
   }
 };
+
+/**
+ * Queues one current sample.
+ *
+ * @param sense Fake that will hand the sample to the bank.
+ * @param index Zero-based channel.
+ * @param counts ADC counts.
+ * @param sequence Conversion counter. Incremented.
+ * @return Nothing.
+ */
+void pushCounts(FakeSolenoidSense& sense, uint8_t index, uint16_t counts,
+                uint16_t* sequence)
+{
+  sense.push(index, counts, *sequence, false);
+  *sequence = static_cast<uint16_t>(*sequence + 1U);
+}
+
+/**
+ * Queues a one-count seed, a 2 ms rise, and the return to the seed.
+ *
+ * @param sense Fake that will hand the samples to the bank.
+ * @param index Zero-based channel.
+ * @param sequence Conversion counter. Incremented.
+ * @return Nothing.
+ */
+void pushDropout(FakeSolenoidSense& sense, uint8_t index, uint16_t* sequence)
+{
+  pushCounts(sense, index, 100, sequence);
+  pushCounts(sense, index, 130, sequence);
+  pushCounts(sense, index, 130, sequence);
+  pushCounts(sense, index, 130, sequence);
+  pushCounts(sense, index, 100, sequence);
+}
 
 /**
  * Checks one recorded edge.
@@ -530,6 +619,128 @@ void testQuietChannelReportsItsHoldDuringAPulse()
 }
 
 /**
+ * A dropout on the step that closes the hold opens that hold again
+ * and reports fault.
+ *
+ * @return Nothing.
+ */
+void testFaultDropsTheHold()
+{
+  SolenoidSenseConfig sense = fastSenseConfig();
+  Rig rig(0, 500, 100, 60000, &sense);
+  rig.bank.update(0);
+  rig.port.clearChanges();
+  TEST_ASSERT_TRUE(rig.bank.setDesired(0, kOn).access == SolenoidAccess::Busy);
+  uint16_t sequence = 0;
+  pushDropout(rig.sense, 0, &sequence);
+
+  rig.bank.update(0);
+  expectOk(rig.bank.state(0), kFault);
+  TEST_ASSERT_FALSE(rig.port.hold[0]);
+  TEST_ASSERT_EQUAL_UINT8(2, rig.port.changeCount);
+  expectChange(rig.port, 0, SolenoidChangeKind::Hold, 0, true);
+  expectChange(rig.port, 1, SolenoidChangeKind::Hold, 0, false);
+}
+
+/**
+ * A turn-on of a faulted channel does not pulse and does not move
+ * the silence deadline of a healthy channel.
+ *
+ * @return Nothing.
+ */
+void testSetOnWhileFaultedDoesNotPulseOrRestartSilence()
+{
+  SolenoidSenseConfig sense = fastSenseConfig();
+  Rig rig(0, 500, 100, 1000, &sense);
+  rig.bank.update(0);
+  rig.bank.setDesired(0, kOn);
+  rig.bank.setDesired(1, kOn);
+  uint16_t sequence = 0;
+  pushDropout(rig.sense, 0, &sequence);
+  rig.bank.update(0);
+  expectOk(rig.bank.state(0), kFault);
+  TEST_ASSERT_FALSE(rig.port.hold[0]);
+
+  rig.bank.update(0);
+  expectOk(rig.bank.state(1), kOn);
+  TEST_ASSERT_TRUE(rig.port.hold[1]);
+  expectPulseIdle(rig.port);
+
+  expectOk(rig.bank.setDesired(0, kOn), kFault);
+  rig.bank.update(999);
+  TEST_ASSERT_TRUE(rig.port.hold[1]);
+  rig.bank.update(1000);
+  expectOk(rig.bank.state(1), kOff);
+  TEST_ASSERT_FALSE(rig.port.hold[1]);
+  expectOk(rig.bank.state(0), kFault);
+}
+
+/**
+ * Turn-off does not clear a fault.
+ *
+ * @return Nothing.
+ */
+void testSetOffWhileFaultedStaysFault()
+{
+  SolenoidSenseConfig sense = fastSenseConfig();
+  Rig rig(0, 500, 100, 60000, &sense);
+  rig.bank.update(0);
+  rig.bank.setDesired(0, kOn);
+  uint16_t sequence = 0;
+  pushDropout(rig.sense, 0, &sequence);
+  rig.bank.update(0);
+  expectOk(rig.bank.setDesired(0, kOff), kFault);
+  expectOk(rig.bank.state(0), kFault);
+  TEST_ASSERT_FALSE(rig.port.hold[0]);
+}
+
+/**
+ * Reset leaves the channel off. The next turn-on closes the hold.
+ *
+ * @return Nothing.
+ */
+void testResetThenSetOnPulses()
+{
+  SolenoidSenseConfig sense = fastSenseConfig();
+  Rig rig(0, 500, 100, 60000, &sense);
+  rig.bank.update(0);
+  rig.bank.setDesired(0, kOn);
+  uint16_t sequence = 0;
+  pushDropout(rig.sense, 0, &sequence);
+  rig.bank.update(0);
+  expectOk(rig.bank.state(0), kFault);
+
+  expectOk(rig.bank.reset(0), kOff);
+  TEST_ASSERT_TRUE(rig.bank.setDesired(0, kOn).access == SolenoidAccess::Busy);
+  rig.bank.update(0);
+  expectOk(rig.bank.state(0), kOn);
+  TEST_ASSERT_TRUE(rig.port.hold[0]);
+}
+
+/**
+ * A reason already stored at boot is not pulsed. Another channel
+ * still closes its hold.
+ *
+ * @return Nothing.
+ */
+void testStoredFaultIsNotPulsed()
+{
+  const uint8_t image[] = {
+    module_protocol::kSolenoidFaultDropout,
+    static_cast<uint8_t>(~module_protocol::kSolenoidFaultDropout)
+  };
+  Rig rig(0, 500, 100, 60000, nullptr, image, 2);
+  rig.bank.update(0);
+  expectOk(rig.bank.setDesired(0, kOn), kFault);
+  TEST_ASSERT_TRUE(rig.bank.setDesired(1, kOn).access == SolenoidAccess::Busy);
+  rig.bank.update(0);
+  TEST_ASSERT_FALSE(rig.port.hold[0]);
+  TEST_ASSERT_TRUE(rig.port.hold[1]);
+  expectOk(rig.bank.state(1), kOn);
+  expectPulseIdle(rig.port);
+}
+
+/**
  * Runs the solenoid-bank cases.
  *
  * @return Nothing.
@@ -552,4 +763,9 @@ void runSolenoidTests()
   RUN_TEST(testOffOfTheActiveChannelLetsTheNextRun);
   RUN_TEST(testBootSilenceLeavesHoldsOff);
   RUN_TEST(testQuietChannelReportsItsHoldDuringAPulse);
+  RUN_TEST(testFaultDropsTheHold);
+  RUN_TEST(testSetOnWhileFaultedDoesNotPulseOrRestartSilence);
+  RUN_TEST(testSetOffWhileFaultedStaysFault);
+  RUN_TEST(testResetThenSetOnPulses);
+  RUN_TEST(testStoredFaultIsNotPulsed);
 }
