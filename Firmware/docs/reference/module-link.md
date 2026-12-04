@@ -25,8 +25,8 @@ bank.
 
 The port methods the link uses are `enable`, `disable`, `setAddress`,
 `setReply`, and `setMasterWriteHandler`. `setReply` copies the bytes
-before it returns. The bank methods are `count`, `state`, `setDesired`, `reset`, and
-`readFault`.
+before it returns. The bank methods are `count`, `state`, `setDesired`,
+`reset`, `readFault`, `readCycle`, and `readTotals`.
 
 ## States
 
@@ -84,16 +84,20 @@ main steps the bank from `loop()`.
 | `SET_SOLENOID` | channel already faulted, level `off` or `on` | `Ok`, then index and `fault`. Desired and the silence window stay |
 | `GET_FAULT` | empty payload, and the record list fits in `kMaxPayload` | `Ok`, then one record per channel: reason, then index |
 | `GET_FAULT` | any payload | `BadLength` |
-| `GET_FAULT` | record count greater than `kMaxPayload / kFaultRecordLen` | `Unsupported`. Four channels fit. Sixteen do not |
+| `GET_FAULT` | a count above `kChannelSlots` | Stored as four channels. The list fits, so the reply is `Ok` |
 | `RESET_SOLENOID` | one byte, index inside the count | clears that RAM reason, `Ok`, then index and `off` |
 | `RESET_SOLENOID` | length other than 1, or index outside the count | `BadLength` |
+| `GET_SOLENOID_CYCLE` | one byte, index inside the count, including during a pulse | `Ok` and 16 bytes. Layout is on the [solenoid current reference](solenoid-current.md). Does not restart silence |
+| `GET_SOLENOID_CYCLE` | length other than 1, or index outside the count | `BadLength` |
+| `GET_SOLENOID_TOTALS` | one byte, index inside the count, including during a pulse | `Ok` and 16 bytes. Same page. Does not restart silence |
+| `GET_SOLENOID_TOTALS` | length other than 1, or index outside the count | `BadLength` |
 | `ECHO`, any other command | | `UnknownCmd` |
 
 Identity payload, big-endian: type high, type low, `kProtocolVersion`,
 firmware high, firmware low. `kIdentityPayloadLen` is 5. main
-passes board revision 1 and firmware revision 3, packed as `0x0103`.
+passes board revision 1 and firmware revision 4, packed as `0x0104`.
 For `kTypeSolenoidModule` and protocol 1 the worked frame is
-`07 00 01 00 01 01 03 06`. The desktop identity test uses firmware
+`07 00 01 00 01 01 04 13`. The desktop identity test uses firmware
 `0x0001`, frame `07 00 01 00 01 00 01 1D`.
 
 `SET_ADDRESS` commits from the stop callback, before the motherboard
@@ -118,7 +122,8 @@ replies are `BadLength`.
 
 A refused `SET_ADDRESS` leaves the address in place and queues no
 status. `Unsupported` is sent when a `GET_FAULT` list would not fit
-in `kMaxPayload`. At four channels the list is 8 bytes and it fits.
+in `kMaxPayload`. The bank stores at most `kChannelSlots` (4), so the
+list is 8 bytes and the status is not used on this board.
 
 ## Configuration
 
@@ -151,7 +156,9 @@ the link file calls `runSolenoidTests()` and `runSolenoidCurrentTests()`.
 | `testUnknownCommandAndMalformedFrames` | `ECHO`, a null buffer, a truncated frame, an extra byte, a bad CRC, PING with a payload, empty `SET_ADDRESS` |
 | `testGetFaultWhenClear` | `GET_FAULT` lists `00 00 00 01 00 02 00 03` |
 | `testFaultFramesAndReset` | Channel 1 stored dropout. State and set reply `fault` and the hold stays off. Reset replies `off` and the next fault list is clear. A bad index or length is `BadLength` |
-| `testGetFaultRejectsPayloadAndOversize` | A payload is `BadLength`. Sixteen channels are `Unsupported` |
+| `testGetFaultRejectsPayloadAndOversize` | A payload is `BadLength`. A count of 16 is stored as 4 and the fault list is the four clear records |
+| `testCycleAndTotalsFrames` | An empty cycle and totals record are 16 zero bytes for index 0. A missing index, an extra byte, or index 4 is `BadLength` for both |
+| `testCycleReadDuringPulseDoesNotRestartSilence` | Both reads answer during the pulse. After the hold commits, the cycle is live and the totals count one hold. The original 15 minute window still opens the hold |
 | `testEnumerationSequence` | PING, assign `0x10`, MOD high, PING, identity |
 | `testSolenoidFramesAndRejects` | Count, off, `Busy`, and `BadLength` for a bad length, index, or level. A rejected set leaves the channel `Busy` |
 | `testSolenoidCountWhilePulsing` | Count stays 4 during a pulse. A quiet channel is `off`. After cleanup the channel is `on`. Set off replies `off` before the pin drops |

@@ -44,21 +44,32 @@ struct SolenoidSenseConfig
  * one byte at a time. A reset or a power loss before that pair is
  * blank boots faulted again.
  *
- * update runs from the bank with interrupts off. reason, reset, and
- * readFault may run from the TWI interrupt. No Arduino types.
+ * Each channel also keeps the hold that is running, or the one that
+ * just finished, and the totals across power cycles. reset leaves
+ * both. A power cycle clears the hold record and reloads the totals.
+ * An open hold is not stored. The averages start once the baseline
+ * exists, and they skip an open rise.
+ *
+ * update runs from the bank with interrupts off. reason, reset,
+ * readFault, readCycle, and readTotals may run from the TWI
+ * interrupt. No Arduino types.
  */
 class SolenoidCurrent
 {
 public:
+  // Sense inputs and the totals image. A larger count is clamped.
+  static constexpr uint8_t kChannelSlots = 4;
+
   /**
-   * Binds the sense port and the fault image. A blank stored pair
-   * starts that channel clear. Any other pair starts it faulted.
-   * The constructor reads the image and does not start the ADC.
+   * Binds the sense port, the fault image, and the totals ring.
+   * A blank stored pair starts that channel clear. Any other pair
+   * starts it faulted. A blank ring starts the totals at zero.
+   * The constructor reads both and does not start the ADC.
    *
    * @param sense Samples for the watched channels.
-   * @param eeprom Fault image. Two bytes per channel from address 0.
-   * @param channelCount Channels to watch. Above the protocol
-   *        maximum is stored as that maximum.
+   * @param eeprom Fault pairs from address 0, then the totals ring.
+   * @param channelCount Channels to watch. Above kChannelSlots is
+   *        stored as kChannelSlots.
    * @param config Thresholds and timings. Copied. A seed of 0 is
    *        stored as 1.
    */
@@ -119,6 +130,31 @@ public:
   uint8_t readFault(uint8_t* dest) const;
 
   /**
+   * Writes the GET_SOLENOID_CYCLE payload for one channel. The
+   * record is empty until the first hold. It is live while that
+   * hold is committed, then frozen until the next hold commits.
+   *
+   * @param index Zero-based channel.
+   * @param dest Destination. Not retained. Ignored when null.
+   * @return Payload length, or 0 when dest is null or the index
+   *         is outside the count.
+   */
+  uint8_t readCycle(uint8_t index, uint8_t* dest) const;
+
+  /**
+   * Writes the GET_SOLENOID_TOTALS payload for one channel. Counts
+   * holds, seconds, and falls kept across a power cycle, plus the
+   * average drop peak and the average hold current. A live hold's
+   * seconds are added for this read only.
+   *
+   * @param index Zero-based channel.
+   * @param dest Destination. Not retained. Ignored when null.
+   * @return Payload length, or 0 when dest is null or the index
+   *         is outside the count.
+   */
+  uint8_t readTotals(uint8_t index, uint8_t* dest) const;
+
+  /**
    * Reports the channel count.
    *
    * @return Channel count.
@@ -128,6 +164,19 @@ public:
 private:
   static constexpr uint8_t kBytesPerChannel = 2;
   static constexpr uint8_t kBlank = 0xFF;
+  static constexpr uint16_t kTotalsBase = 8;
+  static constexpr uint16_t kSlotBytes = 128;
+  static constexpr uint8_t kSlotCount = 4;
+  static constexpr uint8_t kTotalsChannels = kChannelSlots;
+  static constexpr uint8_t kRecordBytes = 30;
+  static constexpr uint8_t kMagic = 0xA5;
+
+  static_assert(kTotalsBase == 4 * kBytesPerChannel,
+                "totals ring starts after four fault pairs");
+  static_assert(6 + 4 * kRecordBytes + 2 == kSlotBytes,
+                "four records and the pad fill a slot");
+  static_assert(kTotalsBase + kSlotCount * kSlotBytes <= 1024,
+                "totals ring fits the ATmega328PB EEPROM");
 
   struct Channel
   {
@@ -148,6 +197,23 @@ private:
     uint32_t shortUs;
     bool underOpen;
     uint32_t underUs;
+    uint8_t phase;
+    uint64_t quietSum;
+    uint64_t rippleSum;
+    uint64_t quietCount;
+    uint16_t minCounts;
+    uint16_t maxCounts;
+    uint32_t dropPeakSum;
+    uint16_t falls;
+    uint32_t liveMs;
+    uint32_t closedMs;
+    uint16_t bumpPeak;
+    uint32_t lifeCycles;
+    uint32_t lifeSeconds;
+    uint16_t lifeFalls;
+    uint32_t lifeDropPeakSum;
+    uint64_t lifeQuietSum;
+    uint64_t lifeQuietCount;
   };
 
   /**
@@ -195,7 +261,46 @@ private:
   void _resetHold(uint8_t index);
 
   /**
-   * Polls the EEPROM port and arms at most one byte.
+   * Starts a new hold record and counts one lifetime cycle.
+   *
+   * @param index Channel whose hold just committed.
+   * @return Nothing.
+   */
+  void _openCycle(uint8_t index);
+
+  /**
+   * Freezes the live record, adds its whole seconds to the lifetime
+   * total, and arms a totals save. A hold that is not live does
+   * nothing.
+   *
+   * @param index Channel whose hold just opened.
+   * @param nowMs Milliseconds from update. Unsigned wrap is valid.
+   * @return Nothing.
+   */
+  void _closeCycle(uint8_t index, uint32_t nowMs);
+
+  /**
+   * Folds one quiet sample into the cycle and the lifetime.
+   * The distance is from the baseline before this sample moves it.
+   *
+   * @param index Channel that leaked a sample.
+   * @param counts Latest sample.
+   * @return Nothing.
+   */
+  void _noteQuiet(uint8_t index, uint16_t counts);
+
+  /**
+   * Counts one confirmed fall and keeps its rise above the frozen
+   * baseline. The count stops at 65535, and the average stops with it.
+   *
+   * @param index Channel that just confirmed a fall.
+   * @return Nothing.
+   */
+  void _noteFall(uint8_t index);
+
+  /**
+   * Polls the EEPROM port and arms at most one byte. A fault pair
+   * that still differs is programmed before a totals byte.
    *
    * @return Nothing.
    */
@@ -211,6 +316,50 @@ private:
    * @return True when a byte should be programmed.
    */
   bool _selectByte(uint16_t* address, uint8_t* value) const;
+
+  /**
+   * Loads the newest valid totals slot into the lifetime fields.
+   * The cycle record stays empty. A blank ring leaves the zeros.
+   *
+   * @return Nothing.
+   */
+  void _loadTotals();
+
+  /**
+   * Queues one totals slot from the RAM totals. A save already
+   * running starts again on the next slot.
+   *
+   * @return Nothing.
+   */
+  void _armSave();
+
+  /**
+   * Fills one slot image from the first four channels. Little-endian.
+   * The magic is stored, and the CRC covers the bytes after it.
+   *
+   * @param image 128-byte destination.
+   * @param sequence Sequence stored in the slot.
+   * @return Nothing.
+   */
+  void _fillImage(uint8_t* image, uint32_t sequence) const;
+
+  /**
+   * Copies one stored channel record into the lifetime fields.
+   *
+   * @param index Channel to fill. The caller limits this to the
+   *        channels this watcher owns.
+   * @param record 30-byte little-endian record.
+   * @return Nothing.
+   */
+  void _applyRecord(uint8_t index, const uint8_t* record);
+
+  /**
+   * Arms one changed byte of the queued slot. A matching byte is
+   * skipped. The magic is cleared first and written last.
+   *
+   * @return Nothing.
+   */
+  void _programTotalsByte();
 
   /**
    * Turns a stored pair into a RAM reason. A blank pair is clear.
@@ -249,6 +398,15 @@ private:
   bool _inFlight;
   uint16_t _inFlightAddress;
   uint8_t _inFlightValue;
-  uint8_t _image[module_protocol::kMaxSolenoidsPerModule * kBytesPerChannel];
-  Channel _channel[module_protocol::kMaxSolenoidsPerModule];
+  bool _inFlightTotals;
+  uint16_t _inFlightStep;
+  uint8_t _inFlightSlot;
+  bool _saveActive;
+  uint8_t _saveSlot;
+  uint16_t _saveStep;
+  uint32_t _saveSequence;
+  uint32_t _nextSequence;
+  uint8_t _saveImage[kSlotBytes];
+  uint8_t _image[kChannelSlots * kBytesPerChannel];
+  Channel _channel[kChannelSlots];
 };

@@ -56,9 +56,9 @@ struct SolenoidView
  * A latched current fault opens that channel and keeps it off
  * until reset.
  *
- * count, state, setDesired, reset, and readFault may run from the
- * TWI interrupt. update runs from the main loop with interrupts
- * off. No Arduino types.
+ * count, state, setDesired, reset, readFault, readCycle, and
+ * readTotals may run from the TWI interrupt. update runs from the
+ * main loop with interrupts off. No Arduino types.
  */
 class SolenoidBank
 {
@@ -109,7 +109,7 @@ public:
   /**
    * Reports the channel count from the settings.
    *
-   * @return Channel count, 0..kMaxSolenoidsPerModule.
+   * @return Channel count, 0..SolenoidCurrent::kChannelSlots.
    */
   uint8_t count() const;
 
@@ -155,6 +155,24 @@ public:
    * @return Payload length in bytes.
    */
   uint8_t readFault(uint8_t* dest) const;
+
+  /**
+   * Writes the GET_SOLENOID_CYCLE payload for one channel.
+   *
+   * @param index Zero-based channel.
+   * @param dest Destination. Not retained.
+   * @return Payload length, or 0 when the index is outside the count.
+   */
+  uint8_t readCycle(uint8_t index, uint8_t* dest) const;
+
+  /**
+   * Writes the GET_SOLENOID_TOTALS payload for one channel.
+   *
+   * @param index Zero-based channel.
+   * @param dest Destination. Not retained.
+   * @return Payload length, or 0 when the index is outside the count.
+   */
+  uint8_t readTotals(uint8_t index, uint8_t* dest) const;
 
 private:
   enum class Phase : uint8_t
@@ -253,6 +271,6 @@ private:
   Phase _phase;
   bool _booted;
   bool _silenceRestarted;
-  bool _desired[module_protocol::kMaxSolenoidsPerModule];
-  bool _holding[module_protocol::kMaxSolenoidsPerModule];
+  bool _desired[SolenoidCurrent::kChannelSlots];
+  bool _holding[SolenoidCurrent::kChannelSlots];
 };

@@ -682,7 +682,8 @@ void testFaultFramesAndReset()
 }
 
 /**
- * GET_FAULT rejects a payload. A list that would not fit is unsupported.
+ * GET_FAULT rejects a payload. A count above the four slots is
+ * stored as four, so the fault list still fits.
  *
  * @return Nothing.
  */
@@ -697,8 +698,96 @@ void testGetFaultRejectsPayloadAndOversize()
 
   Board wide(kTestType, kTestFirmwareVersion, nullptr, 0, 16);
   wide.link.update(true);
+  TEST_ASSERT_EQUAL_UINT8(SolenoidCurrent::kChannelSlots, wide.bank.count());
+  const uint8_t fault[] = {0, 0, 0, 1, 0, 2, 0, 3};
   writeCommand(wide.port, module_protocol::kCmdGetFault, nullptr, 0);
-  expectReply(wide.port, module_protocol::kStatusUnsupported, nullptr, 0);
+  expectReply(wide.port, module_protocol::kStatusOk, fault, 8);
+}
+
+/**
+ * An empty cycle and an empty totals record answer Ok. A missing
+ * index, an extra byte, or a bad index is BadLength for both reads.
+ *
+ * @return Nothing.
+ */
+void testCycleAndTotalsFrames()
+{
+  Board board;
+  board.link.update(true);
+
+  const uint8_t index = 0;
+  uint8_t none[16] = {};
+  writeCommand(board.port, module_protocol::kCmdGetSolenoidCycle, &index, 1);
+  expectReply(board.port, module_protocol::kStatusOk, none, 16);
+  writeCommand(board.port, module_protocol::kCmdGetSolenoidTotals, &index, 1);
+  expectReply(board.port, module_protocol::kStatusOk, none, 16);
+
+  const uint8_t extra[] = {0, 1};
+  const uint8_t missing = 4;
+  writeCommand(board.port, module_protocol::kCmdGetSolenoidCycle, nullptr, 0);
+  expectReply(board.port, module_protocol::kStatusBadLength, nullptr, 0);
+  writeCommand(board.port, module_protocol::kCmdGetSolenoidCycle, extra, 2);
+  expectReply(board.port, module_protocol::kStatusBadLength, nullptr, 0);
+  writeCommand(board.port, module_protocol::kCmdGetSolenoidCycle, &missing, 1);
+  expectReply(board.port, module_protocol::kStatusBadLength, nullptr, 0);
+  writeCommand(board.port, module_protocol::kCmdGetSolenoidTotals, nullptr, 0);
+  expectReply(board.port, module_protocol::kStatusBadLength, nullptr, 0);
+  writeCommand(board.port, module_protocol::kCmdGetSolenoidTotals, extra, 2);
+  expectReply(board.port, module_protocol::kStatusBadLength, nullptr, 0);
+  writeCommand(board.port, module_protocol::kCmdGetSolenoidTotals, &missing, 1);
+  expectReply(board.port, module_protocol::kStatusBadLength, nullptr, 0);
+}
+
+/**
+ * Both reads answer during a pulse. They do not move the silence
+ * deadline: the hold still opens when that original window ends.
+ *
+ * @return Nothing.
+ */
+void testCycleReadDuringPulseDoesNotRestartSilence()
+{
+  Board board;
+  board.link.update(true);
+  board.bank.update(0);
+
+  const uint8_t setOn[] = {0, module_protocol::kSolenoidStateOn};
+  writeCommand(board.port, module_protocol::kCmdSetSolenoid, setOn, 2);
+  expectReply(board.port, module_protocol::kStatusBusy, nullptr, 0);
+  board.bank.update(0);
+  board.bank.update(500);
+  TEST_ASSERT_TRUE(board.outputs.pulseTie);
+
+  const uint8_t index = 0;
+  uint8_t none[16] = {};
+  writeCommand(board.port, module_protocol::kCmdGetSolenoidCycle, &index, 1);
+  expectReply(board.port, module_protocol::kStatusOk, none, 16);
+  writeCommand(board.port, module_protocol::kCmdGetSolenoidTotals, &index, 1);
+  expectReply(board.port, module_protocol::kStatusOk, none, 16);
+  writeCommand(board.port, module_protocol::kCmdGetSolenoidState, &index, 1);
+  expectReply(board.port, module_protocol::kStatusBusy, nullptr, 0);
+
+  board.bank.update(600);
+  TEST_ASSERT_TRUE(board.outputs.hold[0]);
+  uint8_t live[16] = {};
+  live[1] = module_protocol::kSolenoidCycleLive;
+  writeCommand(board.port, module_protocol::kCmdGetSolenoidCycle, &index, 1);
+  expectReply(board.port, module_protocol::kStatusOk, live, 16);
+  uint8_t totals[16] = {};
+  totals[5] = 1;
+  writeCommand(board.port, module_protocol::kCmdGetSolenoidTotals, &index, 1);
+  expectReply(board.port, module_protocol::kStatusOk, totals, 16);
+
+  board.bank.update(899999);
+  TEST_ASSERT_TRUE(board.outputs.hold[0]);
+  board.bank.update(900000);
+  TEST_ASSERT_FALSE(board.outputs.hold[0]);
+
+  uint8_t closed[16] = {};
+  closed[1] = module_protocol::kSolenoidCycleClosed;
+  closed[14] = 0x03;
+  closed[15] = 0x83;
+  writeCommand(board.port, module_protocol::kCmdGetSolenoidCycle, &index, 1);
+  expectReply(board.port, module_protocol::kStatusOk, closed, 16);
 }
 
 /**
@@ -740,6 +829,8 @@ int main()
   RUN_TEST(testGetFaultWhenClear);
   RUN_TEST(testFaultFramesAndReset);
   RUN_TEST(testGetFaultRejectsPayloadAndOversize);
+  RUN_TEST(testCycleAndTotalsFrames);
+  RUN_TEST(testCycleReadDuringPulseDoesNotRestartSilence);
   runSolenoidTests();
   runSolenoidCurrentTests();
   return UNITY_END();

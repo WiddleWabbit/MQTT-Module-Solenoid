@@ -81,8 +81,8 @@ bank page names the fields and points here for the values.
 | `SCK_PIN` | 13 | PB5 | ISP. Left alone |
 | `MODULE_TYPE` | `kTypeSolenoidModule` | | Reported by `GET_IDENTITY` |
 | `BOARD_REVISION` | 1 | | High byte of the `GET_IDENTITY` firmware word |
-| `FIRMWARE_REVISION` | 3 | | Low byte of the `GET_IDENTITY` firmware word |
-| `FIRMWARE_VERSION` | `0x0103` | | `BOARD_REVISION`, then `FIRMWARE_REVISION` |
+| `FIRMWARE_REVISION` | 4 | | Low byte of the `GET_IDENTITY` firmware word |
+| `FIRMWARE_VERSION` | `0x0104` | | `BOARD_REVISION`, then `FIRMWARE_REVISION` |
 | `SOLENOID_COUNT` | 4 | | Channels reported to the host |
 | `CAPACITOR_COUNT` | 2 | | `C_S_1` and `C_S_2`. Zero would close the hold and skip the pulse |
 | `CAP_CHARGE_MS` | 500 | | Idle time before the next pulse |

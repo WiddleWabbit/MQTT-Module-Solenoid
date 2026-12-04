@@ -10,7 +10,7 @@ tests are on the reference pages.
 
 1. [Architecture](architecture.md) — startup, and what one pass does.
 2. [Solenoid bank](solenoid-bank.md) — the pulse, the hold, and the timings.
-3. [Solenoid current](solenoid-current.md) — dropout, short, and under-current.
+3. [Solenoid current](solenoid-current.md) — dropout, short, under-current, and the hold record.
 4. [Module link](module-link.md) — the select line, the address, and the commands.
 
 ## When you need a byte, a state, or a test

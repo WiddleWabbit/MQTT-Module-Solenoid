@@ -57,3 +57,39 @@ Turning it off does not clear the fault.
 
 The thresholds and the times are set in main. They are listed on the
 [reference](reference/solenoid-current.md).
+
+## What a hold remembers
+
+Each channel keeps a record of the hold that is running, or of the
+hold that just finished. The record has the average hold current, the
+average distance of those samples from the slow hold level, the lowest
+and highest of those samples, how many times the plunger fell, and the
+average size of those falls. A fall's size is how far the current rose
+above the hold level frozen when the rise started. The record also
+has how long the hold has been committed.
+
+The average starts once the hold level is known, after the 50 ms wait.
+An open rise is left out of the average and out of the ripple. The
+record is empty until the first hold. While the channel is holding,
+the numbers are this hold so far. After the hold opens, they stay on
+that hold until the next one begins. During the pulse, before the hold
+commits, a read still returns the previous record.
+
+A second read keeps the totals: how many holds have started, the
+seconds they have been held, how many falls, the average size of
+those falls, and the average hold current across every quiet sample.
+A long hold counts for more of that average than a short one. Those
+totals are kept across a power cycle. The hold that is still running
+is not part of them, so a power loss while a channel is holding drops
+that hold. The cycle record itself starts empty after power-up.
+Clearing a fault leaves both records.
+
+When a hold opens, the totals are written to EEPROM. The fault record
+is finished first. Each pass programs one byte. A close that happens
+while a write is still going starts that write over from the totals
+as they stand then.
+
+The first confirmed fall still opens the channel, so a hold records
+one fall. The count itself can hold more, for a later change that
+keeps the channel held and lets the detector start again. A read does
+not restart the 15 minute window.

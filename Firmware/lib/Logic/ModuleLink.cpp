@@ -248,6 +248,42 @@ void ModuleLink::_handleCommand(uint8_t command, const uint8_t* payload,
       _replySolenoid(payload[0], _bank.reset(payload[0]));
       return;
 
+    case module_protocol::kCmdGetSolenoidCycle:
+      if (payloadLen != 1)
+      {
+        _replyStatus(module_protocol::kStatusBadLength);
+        return;
+      }
+      {
+        uint8_t body[module_protocol::kSolenoidCyclePayloadLen];
+        const uint8_t length = _bank.readCycle(payload[0], body);
+        if (length != module_protocol::kSolenoidCyclePayloadLen)
+        {
+          _replyStatus(module_protocol::kStatusBadLength);
+          return;
+        }
+        _replyPayload(module_protocol::kStatusOk, body, length);
+      }
+      return;
+
+    case module_protocol::kCmdGetSolenoidTotals:
+      if (payloadLen != 1)
+      {
+        _replyStatus(module_protocol::kStatusBadLength);
+        return;
+      }
+      {
+        uint8_t body[module_protocol::kSolenoidTotalsPayloadLen];
+        const uint8_t length = _bank.readTotals(payload[0], body);
+        if (length != module_protocol::kSolenoidTotalsPayloadLen)
+        {
+          _replyStatus(module_protocol::kStatusBadLength);
+          return;
+        }
+        _replyPayload(module_protocol::kStatusOk, body, length);
+      }
+      return;
+
     default:
       _replyStatus(module_protocol::kStatusUnknownCmd);
       return;

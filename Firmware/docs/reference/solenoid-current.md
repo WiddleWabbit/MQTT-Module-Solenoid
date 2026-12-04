@@ -19,13 +19,17 @@ call the watcher.
 `SolenoidCurrent(ISolenoidSense& sense, IEeprom& eeprom, uint8_t channelCount, const SolenoidSenseConfig& config)`
 reads the stored image and does not start the converter. Copy and
 assignment are deleted. A seed of 0 is stored as 1. A channel count
-above `kMaxSolenoidsPerModule` is stored as that maximum.
+above `kChannelSlots` (4) is stored as that many. The protocol still
+allows 16 on the wire. Four full records are what fits in the 2 KB
+RAM, and they match the sense inputs and the totals image.
 
 `update(nowMs, holding)` arms channels that are holding, settled, and
 clear, drains samples, and arms at most one EEPROM byte. `reason`
 returns the RAM reason, or 0 for an index outside the count. `reset`
 clears that RAM reason and leaves the stored pair for later updates.
 `readFault` writes one record per channel, reason then index.
+`readCycle` and `readTotals` write the 16-byte records below. An index
+outside the count, or a null destination, returns 0.
 
 `ISolenoidSense` is the sample seam. `AvrSolenoidSense` uses the
 internal ADC. `FakeSolenoidSense` queues samples the test pushes.
@@ -55,12 +59,25 @@ under streaks run in parallel with that, including during the seed.
 A gap, a release of the hold, or a failed rise clears the streaks.
 The latched reason stays.
 
+Cycle phase, the `GET_SOLENOID_CYCLE` byte at offset 1:
+
+| Phase | Value | Meaning |
+| --- | --- | --- |
+| none | `kSolenoidCycleNone` (0) | No hold since power-up. The other fields are 0 |
+| live | `kSolenoidCycleLive` (1) | The hold is committed. Fields are this hold so far |
+| closed | `kSolenoidCycleClosed` (2) | The hold has opened. Fields stay until the next hold commits |
+
 ## Sequences
 
 Arming. `holding` true and `nowMs - holdSinceMs >= settleMs` and
 reason 0 calls `watch(index, true)`. Anything else calls
-`watch(index, false)` and, when the hold has just dropped, forgets
-the seed and the streaks.
+`watch(index, false)` and, when the hold has just dropped, freezes
+the cycle record, then forgets the seed and the streaks. The next
+time the hold commits, that record is cleared and `phase` becomes
+live. `_openCycle` adds one to `lifeCycles`. `_closeCycle` stores
+`closedMs` and adds the whole seconds to `lifeSeconds`. `update`
+stores `liveMs` on every pass of a live hold. A read adds those live
+seconds onto the closed total without storing them again.
 
 Time. `sampleUs` is one conversion, shared by every watched channel.
 A sample's elapsed time is `(sequence - lastSequence) * sampleUs`
@@ -107,6 +124,38 @@ immediately and does not touch the image. A power loss before both
 bytes of a clear are `0xFF` boots faulted. A power loss after the
 complement of a new fault is programmed also boots faulted.
 
+Totals image. Four 128-byte slots start at address 8, after the four
+fault pairs. Slot byte 0 is the magic `0xA5`, written last and cleared
+first. Byte 1 is the CRC-8/SMBus of bytes 2 through 127. Bytes 2
+through 5 are the sequence, little-endian. Bytes 6 through 125 are
+four channel records of 30 bytes. Bytes 126 and 127 are 0 and sit
+inside the CRC.
+
+Each record, little-endian, is `lifeCycles` uint32, `lifeSeconds`
+uint32, `lifeFalls` uint16, `lifeDropPeakSum` uint32, `lifeQuietSum`
+uint64, and `lifeQuietCount` uint64. `lifeSeconds` is closed holds
+only. The watcher keeps those four channels. A count below four
+leaves the unused records at 0.
+
+The constructor loads the newest slot whose magic and CRC match. A
+higher sequence replaces a lower one. An equal sequence does not. A
+blank `0xFF` image loads as zeros. The cycle record is not in the
+slot, so a new boot reads it empty. The next sequence is one past the
+loaded one, starting at 1 when no slot matches.
+
+`_closeCycle` arms a save after it adds the seconds. A live hold does
+not. `reset` does not clear the totals or the slot. A fault pair that
+still differs is programmed before the next totals byte. A close while
+a save is running starts again on the next slot, `(sequence - 1) mod 4`,
+with a fresh copy of every channel. The abandoned slot has its magic
+cleared, so a torn slot does not load.
+
+One slot takes 129 steps: offset 0 cleared to 0, then offsets 2
+through 127, then the CRC at offset 1, then the magic. A byte that
+already matches is skipped and does not use the program. `_saveStep`
+advances when that byte finishes, and only when the save was not
+restarted onto another slot in between.
+
 Converter. `AvrSolenoidSense` takes MiniCore pins. `SNS_1` is pin 14,
 which is ADC0, so the mux is the pin minus 14. `begin` selects the
 internal 1.1 V reference and enables the ADC at prescaler 64. It does
@@ -122,10 +171,61 @@ EEPROM. `AvrEeprom::startWrite` arms one erase-and-write, about
 The hardware clears the busy flag. `read` waits out a program that
 is already running.
 
+Quiet samples. After the baseline exists, a sample that leaks is
+quiet. The seed samples are not. Samples inside an open rise are not.
+The sample that cancels a rise does leak, so it is quiet. Each quiet
+sample adds to `quietSum`, `rippleSum`, and `quietCount`, and to
+`lifeQuietSum` and `lifeQuietCount`. Ripple is the absolute
+distance from the baseline before that sample moves it. Minimum and
+maximum are the quiet samples. A confirmed fall adds one to `falls`
+and to `lifeFalls`, and adds `bumpPeak - baseline` to the drop-peak
+sums. Both fall counts stop at 65535, and the sums stop with them.
+`reset` does not clear the records. Power-up clears the cycle record
+and reloads the totals. The live seconds are not stored.
+
+`GET_SOLENOID_CYCLE` (`0x54`) asks with one index. The reply is
+`kSolenoidCyclePayloadLen` (16), big-endian. Milliamps are
+`(counts * 55 + 32) / 64` for one count, and
+`(sum * 55 + count * 32) / (count * 64)` for a mean. A count of 0
+reads as 0 mA.
+
+| Offset | Field |
+| --- | --- |
+| 0 | index |
+| 1 | phase |
+| 2 | average hold, mA |
+| 4 | average ripple, mA |
+| 6 | falls this hold |
+| 8 | minimum quiet sample, mA |
+| 10 | maximum quiet sample, mA |
+| 12 | average drop peak, mA above the frozen baseline |
+| 14 | whole seconds since the hold committed, or the frozen length |
+
+`GET_SOLENOID_TOTALS` (`0x55`) uses the same request. The reply is
+`kSolenoidTotalsPayloadLen` (16). Seconds are the closed holds plus
+the live hold's whole seconds. The hold average weights every quiet
+sample in the stored totals, plus quiet samples taken since power-up.
+The drop-peak average weights every confirmed fall.
+
+| Offset | Field |
+| --- | --- |
+| 0 | index |
+| 1 | 0 |
+| 2 | holds committed, uint32 |
+| 6 | seconds held, uint32 |
+| 10 | falls, uint16 |
+| 12 | average drop peak, mA |
+| 14 | average hold, mA |
+
+An empty cycle read for index 0 is `12 00` followed by sixteen `00`
+and CRC `FA`.
+
 ## Errors
 
 An index outside the count reads as reason 0. `reset` of that index
-does nothing. A null `readFault` destination returns 0.
+does nothing. A null `readFault`, `readCycle`, or `readTotals`
+destination returns 0. `readCycle` and `readTotals` also return 0
+for an index outside the count.
 
 A gap cancels an open rise, short, or under streak. It does not clear
 a latched reason.
@@ -164,9 +264,10 @@ ADC0 through ADC3). `setup` calls `solenoidSense.begin()` after those
 pins are inputs and before `SNS_PIN` is driven low.
 
 Fuses are already brown-out 2.7 V and EEPROM save. One byte is armed
-from `update`, which runs with interrupts off. The program itself
-runs for about 3.4 ms with interrupts on. The TWI handler does not
-program a byte. `kClockStretchMaxMs` is 40 ms.
+from `update`, which runs with interrupts off. A fault byte is chosen
+before a totals byte. The program itself runs for about 3.4 ms with
+interrupts on. The TWI handler does not program a byte.
+`kClockStretchMaxMs` is 40 ms.
 
 ## Tests
 
@@ -200,8 +301,27 @@ The bank's use of a latched reason is on the
 | `testGarbageImageBootsDropout` | `0x00 0x00` boots dropout |
 | `testHalfClearedImageBootsUnder` | `0xFF` then `~under` boots under-current |
 | `testFaultWritesTheComplementFirst` | The first byte armed is the complement, address 1. Channel 2 uses address 5 |
-| `testResetClearsRamThenTheImage` | `reset` clears RAM at once. The pair goes blank over the next updates, reason byte first. A reader stays faulted until both bytes are `0xFF` |
+| `testResetClearsRamThenTheImage` | `reset` clears RAM at once. The pair goes blank over the next updates, reason byte first. A reader stays faulted until both bytes are `0xFF`. The totals save waits while the pair still differs |
 | `testShortWinsOverALaterBump` | Thirty-one shorts latch short. A dropout waveform after that stays short |
+| `testCycleIsEmptyUntilAHold` | Cycle and totals are zero before any hold. A null destination or an index past the count returns 0 |
+| `testFlatHoldAveragesTheQuietSamples` | Four quiet samples after the seed set the hold average and the band. Ripple and falls stay 0. Totals count one cycle |
+| `testSettleSamplesStayOutOfTheAverage` | Samples through 49 ms stay out. After 50 ms, 90 and 110 around a seed of 100 set the average and a ripple of 10 counts |
+| `testRippleIsTheMeanDistanceFromTheBaseline` | 110, 90, 110, 90 around a baseline of 100 report that 10-count ripple. The band is 90 to 110 |
+| `testShortRiseStaysOutOfTheDropPeak` | Seed, one high, and a return leave the fall count and the drop peak at 0. The average is the return |
+| `testRiseThatStaysHighLeavesTheDropPeakAtZero` | Nine highs still high at 8 ms leave the drop peak at 0 |
+| `testConfirmedFallFeedsTheDropPeakAndTheTotals` | A 30-count rise sets the drop peak. The other channel stays empty. The closed record survives `reset`. The next hold clears the cycle and keeps the lifetime fall. A second waveform while faulted does not add a fall. The other channel's samples leave this total |
+| `testShortRaisesTheAverageAndFreezes` | Thirty-one samples at 500 latch short, leave falls at 0, and freeze the average when the hold opens |
+| `testLifetimeHoldAverageWeightsEveryQuietSample` | Two samples at 90 and one at 110 land on the sample-weighted mean, in the cycle and the totals |
+| `testCycleSecondsFreezeAndTotalsAddTheLiveHold` | 1.5 s live reports 1 second. Closing at 2.5 s reports 2 and adds 2 to the totals. The next live second makes the totals 3 |
+| `testBlankTotalsBootAtZero` | A blank image reads zero totals and programs nothing. The fault pairs stay `0xFF` |
+| `testClosedHoldRestoresTotals` | A closed hold with one fall restores the cycles, the seconds, the fall, the drop peak, and the hold average. The new cycle read is empty. One later quiet sample keeps the weighted average |
+| `testBadSlotIsSkipped` | A cleared magic and a bad CRC are skipped. The older valid slot loads, and the cycle read is empty |
+| `testHigherSequenceWins` | Sequence 5 loads over sequences 1 and 4. The next save clears the following slot |
+| `testSecondCloseRestartsTheSave` | A second close while the first save is running finishes on the next slot with the later totals. The first slot's magic stays clear |
+| `testFaultBytePrecedesTotals` | After a totals byte has been armed, a dropout on the channel that is still held programs the complement next |
+| `testOpenHoldDoesNotSave` | A hold that stays committed for 5 seconds leaves address 8 at `0xFF` and programs nothing |
+| `testResetLeavesStoredTotals` | `reset` after a finished save leaves the totals for a new watcher, whose cycle read is empty |
+| `testOnePassArmsOneByte` | The close arms one byte. The next pass arms one more |
 
 ```text
 C:\Users\Nathan\.platformio\penv\Scripts\platformio.exe test -e native

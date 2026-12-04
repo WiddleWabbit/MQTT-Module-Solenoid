@@ -32,16 +32,15 @@ SolenoidBank::SolenoidBank(ISolenoidPort& port, ISolenoidSense& sense,
     _booted(false),
     _silenceRestarted(false)
 {
-  if (_channelCount > module_protocol::kMaxSolenoidsPerModule)
+  if (_channelCount > SolenoidCurrent::kChannelSlots)
   {
-    _channelCount = module_protocol::kMaxSolenoidsPerModule;
+    _channelCount = SolenoidCurrent::kChannelSlots;
   }
   if (_capacitorCount > kCapacitorSlots)
   {
     _capacitorCount = kCapacitorSlots;
   }
-  for (uint8_t index = 0; index < module_protocol::kMaxSolenoidsPerModule;
-       ++index)
+  for (uint8_t index = 0; index < SolenoidCurrent::kChannelSlots; ++index)
   {
     _desired[index] = false;
     _holding[index] = false;
@@ -75,7 +74,7 @@ void SolenoidBank::update(uint32_t nowMs)
 /**
  * Reports the channel count from the settings.
  *
- * @return Channel count, 0..kMaxSolenoidsPerModule.
+ * @return Channel count, 0..SolenoidCurrent::kChannelSlots.
  */
 uint8_t SolenoidBank::count() const
 {
@@ -162,6 +161,30 @@ SolenoidView SolenoidBank::reset(uint8_t index)
 uint8_t SolenoidBank::readFault(uint8_t* dest) const
 {
   return _current.readFault(dest);
+}
+
+/**
+ * Writes the GET_SOLENOID_CYCLE payload for one channel.
+ *
+ * @param index Zero-based channel.
+ * @param dest Destination. Not retained.
+ * @return Payload length, or 0 when the index is outside the count.
+ */
+uint8_t SolenoidBank::readCycle(uint8_t index, uint8_t* dest) const
+{
+  return _current.readCycle(index, dest);
+}
+
+/**
+ * Writes the GET_SOLENOID_TOTALS payload for one channel.
+ *
+ * @param index Zero-based channel.
+ * @param dest Destination. Not retained.
+ * @return Payload length, or 0 when the index is outside the count.
+ */
+uint8_t SolenoidBank::readTotals(uint8_t index, uint8_t* dest) const
+{
+  return _current.readTotals(index, dest);
 }
 
 

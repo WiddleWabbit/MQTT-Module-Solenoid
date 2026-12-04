@@ -7,6 +7,186 @@ namespace
 constexpr uint8_t kDropout = module_protocol::kSolenoidFaultDropout;
 constexpr uint8_t kShort = module_protocol::kSolenoidFaultShort;
 constexpr uint8_t kUnder = module_protocol::kSolenoidFaultUndercurrent;
+constexpr uint16_t kCountCeiling = 65535;
+
+/**
+ * Converts one ADC count to the nearest milliamp.
+ *
+ * @param counts 10-bit count.
+ * @return Nearest milliamp. One count is 55/64 mA.
+ */
+uint16_t milliampsFromCounts(uint16_t counts)
+{
+  return static_cast<uint16_t>(
+      (static_cast<uint32_t>(counts) * 55UL + 32UL) / 64UL);
+}
+
+/**
+ * Converts a sum of ADC counts to the nearest milliamp.
+ *
+ * @param sum Sum of counts.
+ * @param count How many counts were summed. 0 returns 0.
+ * @return Nearest milliamp, limited to 65535.
+ */
+uint16_t milliampsFromSum(uint64_t sum, uint64_t count)
+{
+  if (count == 0)
+  {
+    return 0;
+  }
+  const uint64_t milli = (sum * 55ULL + count * 32ULL) / (count * 64ULL);
+  if (milli > kCountCeiling)
+  {
+    return kCountCeiling;
+  }
+  return static_cast<uint16_t>(milli);
+}
+
+/**
+ * Writes a big-endian uint16.
+ *
+ * @param dest Two-byte destination.
+ * @param value Value to write.
+ * @return Nothing.
+ */
+void writeBe16(uint8_t* dest, uint16_t value)
+{
+  dest[0] = static_cast<uint8_t>(value >> 8);
+  dest[1] = static_cast<uint8_t>(value);
+}
+
+/**
+ * Writes a big-endian uint32.
+ *
+ * @param dest Four-byte destination.
+ * @param value Value to write.
+ * @return Nothing.
+ */
+void writeBe32(uint8_t* dest, uint32_t value)
+{
+  dest[0] = static_cast<uint8_t>(value >> 24);
+  dest[1] = static_cast<uint8_t>(value >> 16);
+  dest[2] = static_cast<uint8_t>(value >> 8);
+  dest[3] = static_cast<uint8_t>(value);
+}
+
+/**
+ * Converts milliseconds to whole seconds, limited to 65535.
+ *
+ * @param milliseconds Duration.
+ * @return Whole seconds.
+ */
+uint16_t seconds16(uint32_t milliseconds)
+{
+  const uint32_t seconds = milliseconds / 1000UL;
+  if (seconds > kCountCeiling)
+  {
+    return kCountCeiling;
+  }
+  return static_cast<uint16_t>(seconds);
+}
+
+/**
+ * Adds to a uint32 and stops at the top of the range.
+ *
+ * @param total Value to increase.
+ * @param extra Amount to add.
+ * @return Nothing.
+ */
+void addSaturating(uint32_t* total, uint32_t extra)
+{
+  if (*total > 0xFFFFFFFFUL - extra)
+  {
+    *total = 0xFFFFFFFFUL;
+    return;
+  }
+  *total += extra;
+}
+
+/**
+ * Writes a little-endian uint16.
+ *
+ * @param dest Two-byte destination.
+ * @param value Value to write.
+ * @return Nothing.
+ */
+void writeLe16(uint8_t* dest, uint16_t value)
+{
+  dest[0] = static_cast<uint8_t>(value);
+  dest[1] = static_cast<uint8_t>(value >> 8);
+}
+
+/**
+ * Writes a little-endian uint32.
+ *
+ * @param dest Four-byte destination.
+ * @param value Value to write.
+ * @return Nothing.
+ */
+void writeLe32(uint8_t* dest, uint32_t value)
+{
+  dest[0] = static_cast<uint8_t>(value);
+  dest[1] = static_cast<uint8_t>(value >> 8);
+  dest[2] = static_cast<uint8_t>(value >> 16);
+  dest[3] = static_cast<uint8_t>(value >> 24);
+}
+
+/**
+ * Writes a little-endian uint64.
+ *
+ * @param dest Eight-byte destination.
+ * @param value Value to write.
+ * @return Nothing.
+ */
+void writeLe64(uint8_t* dest, uint64_t value)
+{
+  for (uint8_t index = 0; index < 8; ++index)
+  {
+    dest[index] = static_cast<uint8_t>(value >> (index * 8));
+  }
+}
+
+/**
+ * Reads a little-endian uint16.
+ *
+ * @param data Two-byte source.
+ * @return Decoded value.
+ */
+uint16_t readLe16(const uint8_t* data)
+{
+  return static_cast<uint16_t>(
+      data[0] | (static_cast<uint16_t>(data[1]) << 8));
+}
+
+/**
+ * Reads a little-endian uint32.
+ *
+ * @param data Four-byte source.
+ * @return Decoded value.
+ */
+uint32_t readLe32(const uint8_t* data)
+{
+  return static_cast<uint32_t>(data[0]) |
+         (static_cast<uint32_t>(data[1]) << 8) |
+         (static_cast<uint32_t>(data[2]) << 16) |
+         (static_cast<uint32_t>(data[3]) << 24);
+}
+
+/**
+ * Reads a little-endian uint64.
+ *
+ * @param data Eight-byte source.
+ * @return Decoded value.
+ */
+uint64_t readLe64(const uint8_t* data)
+{
+  uint64_t value = 0;
+  for (uint8_t index = 0; index < 8; ++index)
+  {
+    value |= static_cast<uint64_t>(data[index]) << (index * 8);
+  }
+  return value;
+}
 
 }
 
@@ -14,14 +194,15 @@ constexpr uint8_t kUnder = module_protocol::kSolenoidFaultUndercurrent;
 // ========== Construction ==========
 
 /**
- * Binds the sense port and the fault image. A blank stored pair
- * starts that channel clear. Any other pair starts it faulted.
- * The constructor reads the image and does not start the ADC.
+ * Binds the sense port, the fault image, and the totals ring.
+ * A blank stored pair starts that channel clear. Any other pair
+ * starts it faulted. A blank ring starts the totals at zero.
+ * The constructor reads both and does not start the ADC.
  *
  * @param sense Samples for the watched channels.
- * @param eeprom Fault image. Two bytes per channel from address 0.
- * @param channelCount Channels to watch. Above the protocol
- *        maximum is stored as that maximum.
+ * @param eeprom Fault pairs from address 0, then the totals ring.
+ * @param channelCount Channels to watch. Above kChannelSlots is
+ *        stored as kChannelSlots.
  * @param config Thresholds and timings. Copied. A seed of 0 is
  *        stored as 1.
  */
@@ -30,9 +211,7 @@ SolenoidCurrent::SolenoidCurrent(ISolenoidSense& sense, IEeprom& eeprom,
                                  const SolenoidSenseConfig& config)
   : _sense(sense),
     _eeprom(eeprom),
-    _count(channelCount > module_protocol::kMaxSolenoidsPerModule
-               ? module_protocol::kMaxSolenoidsPerModule
-               : channelCount),
+    _count(channelCount > kChannelSlots ? kChannelSlots : channelCount),
     _sampleUs(config.sampleUs),
     _settleMs(config.settleMs),
     _bumpCounts(config.bumpCounts),
@@ -49,10 +228,18 @@ SolenoidCurrent::SolenoidCurrent(ISolenoidSense& sense, IEeprom& eeprom,
                                         : config.seedSamples),
     _inFlight(false),
     _inFlightAddress(0),
-    _inFlightValue(kBlank)
+    _inFlightValue(kBlank),
+    _inFlightTotals(false),
+    _inFlightStep(0),
+    _inFlightSlot(0),
+    _saveActive(false),
+    _saveSlot(0),
+    _saveStep(0),
+    _saveSequence(0),
+    _nextSequence(1),
+    _saveImage()
 {
-  for (uint8_t index = 0; index < module_protocol::kMaxSolenoidsPerModule;
-       ++index)
+  for (uint8_t index = 0; index < kChannelSlots; ++index)
   {
     Channel& channel = _channel[index];
     channel.reason = module_protocol::kFaultNone;
@@ -72,6 +259,23 @@ SolenoidCurrent::SolenoidCurrent(ISolenoidSense& sense, IEeprom& eeprom,
     channel.shortUs = 0;
     channel.underOpen = false;
     channel.underUs = 0;
+    channel.phase = module_protocol::kSolenoidCycleNone;
+    channel.quietSum = 0;
+    channel.rippleSum = 0;
+    channel.quietCount = 0;
+    channel.minCounts = 0;
+    channel.maxCounts = 0;
+    channel.dropPeakSum = 0;
+    channel.falls = 0;
+    channel.liveMs = 0;
+    channel.closedMs = 0;
+    channel.bumpPeak = 0;
+    channel.lifeCycles = 0;
+    channel.lifeSeconds = 0;
+    channel.lifeFalls = 0;
+    channel.lifeDropPeakSum = 0;
+    channel.lifeQuietSum = 0;
+    channel.lifeQuietCount = 0;
     _image[index * kBytesPerChannel] = kBlank;
     _image[index * kBytesPerChannel + 1U] = kBlank;
   }
@@ -87,6 +291,8 @@ SolenoidCurrent::SolenoidCurrent(ISolenoidSense& sense, IEeprom& eeprom,
     _image[reasonAddress + 1U] = storedInverse;
     _channel[index].reason = _interpret(storedReason, storedInverse);
   }
+
+  _loadTotals();
 }
 
 
@@ -104,7 +310,7 @@ SolenoidCurrent::SolenoidCurrent(ISolenoidSense& sense, IEeprom& eeprom,
  */
 void SolenoidCurrent::update(uint32_t nowMs, const bool* holding)
 {
-  bool armed[module_protocol::kMaxSolenoidsPerModule];
+  bool armed[kChannelSlots];
   for (uint8_t index = 0; index < _count; ++index)
   {
     const bool isHeld = holding != nullptr && holding[index];
@@ -113,6 +319,7 @@ void SolenoidCurrent::update(uint32_t nowMs, const bool* holding)
     {
       if (channel.held)
       {
+        _closeCycle(index, nowMs);
         _resetHold(index);
       }
       armed[index] = false;
@@ -123,7 +330,9 @@ void SolenoidCurrent::update(uint32_t nowMs, const bool* holding)
     {
       channel.held = true;
       channel.holdSinceMs = nowMs;
+      _openCycle(index);
     }
+    channel.liveMs = nowMs - channel.holdSinceMs;
     const bool settled =
         static_cast<uint32_t>(nowMs - channel.holdSinceMs) >= _settleMs;
     armed[index] = settled && channel.reason == module_protocol::kFaultNone;
@@ -160,6 +369,96 @@ uint8_t SolenoidCurrent::reason(uint8_t index) const
     return module_protocol::kFaultNone;
   }
   return _channel[index].reason;
+}
+
+/**
+ * Writes one cycle record. Current is nearest milliamps. Seconds
+ * are whole seconds of the live or closed hold.
+ *
+ * @param index Zero-based channel.
+ * @param dest Destination. Not retained. Ignored when null.
+ * @return Payload length, or 0 when dest is null or the index
+ *         is outside the count.
+ */
+uint8_t SolenoidCurrent::readCycle(uint8_t index, uint8_t* dest) const
+{
+  if (dest == nullptr || index >= _count)
+  {
+    return 0;
+  }
+  const Channel& channel = _channel[index];
+  for (uint8_t offset = 0; offset < module_protocol::kSolenoidCyclePayloadLen;
+       ++offset)
+  {
+    dest[offset] = 0;
+  }
+  dest[0] = index;
+  dest[1] = channel.phase;
+  writeBe16(dest + 2, milliampsFromSum(channel.quietSum, channel.quietCount));
+  writeBe16(dest + 4,
+            milliampsFromSum(channel.rippleSum, channel.quietCount));
+  writeBe16(dest + 6, channel.falls);
+  if (channel.quietCount > 0)
+  {
+    writeBe16(dest + 8, milliampsFromCounts(channel.minCounts));
+    writeBe16(dest + 10, milliampsFromCounts(channel.maxCounts));
+  }
+  if (channel.falls > 0)
+  {
+    writeBe16(dest + 12,
+              milliampsFromSum(channel.dropPeakSum, channel.falls));
+  }
+  uint32_t durationMs = 0;
+  if (channel.phase == module_protocol::kSolenoidCycleLive)
+  {
+    durationMs = channel.liveMs;
+  }
+  else if (channel.phase == module_protocol::kSolenoidCycleClosed)
+  {
+    durationMs = channel.closedMs;
+  }
+  writeBe16(dest + 14, seconds16(durationMs));
+  return module_protocol::kSolenoidCyclePayloadLen;
+}
+
+/**
+ * Writes one totals record. A live hold's seconds are added to the
+ * closed total for this read only.
+ *
+ * @param index Zero-based channel.
+ * @param dest Destination. Not retained. Ignored when null.
+ * @return Payload length, or 0 when dest is null or the index
+ *         is outside the count.
+ */
+uint8_t SolenoidCurrent::readTotals(uint8_t index, uint8_t* dest) const
+{
+  if (dest == nullptr || index >= _count)
+  {
+    return 0;
+  }
+  const Channel& channel = _channel[index];
+  for (uint8_t offset = 0; offset < module_protocol::kSolenoidTotalsPayloadLen;
+       ++offset)
+  {
+    dest[offset] = 0;
+  }
+  dest[0] = index;
+  writeBe32(dest + 2, channel.lifeCycles);
+  uint32_t seconds = channel.lifeSeconds;
+  if (channel.phase == module_protocol::kSolenoidCycleLive)
+  {
+    addSaturating(&seconds, channel.liveMs / 1000UL);
+  }
+  writeBe32(dest + 6, seconds);
+  writeBe16(dest + 10, channel.lifeFalls);
+  if (channel.lifeFalls > 0)
+  {
+    writeBe16(dest + 12,
+              milliampsFromSum(channel.lifeDropPeakSum, channel.lifeFalls));
+  }
+  writeBe16(dest + 14,
+            milliampsFromSum(channel.lifeQuietSum, channel.lifeQuietCount));
+  return module_protocol::kSolenoidTotalsPayloadLen;
 }
 
 /**
@@ -309,9 +608,14 @@ void SolenoidCurrent::_onSample(uint8_t index, const SolenoidSample& sample)
     channel.riseConfirmed = false;
     channel.bumpUs = 0;
     channel.frozen = true;
+    channel.bumpPeak = sample.counts;
     return;
   }
 
+  if (sample.counts > channel.bumpPeak)
+  {
+    channel.bumpPeak = sample.counts;
+  }
   channel.bumpUs += deltaUs;
   if (!channel.riseConfirmed)
   {
@@ -333,6 +637,7 @@ void SolenoidCurrent::_onSample(uint8_t index, const SolenoidSample& sample)
   const int32_t distance = offset < 0 ? -offset : offset;
   if (distance <= static_cast<int32_t>(_releaseCounts))
   {
+    _noteFall(index);
     _latch(index, kDropout);
     return;
   }
@@ -368,6 +673,7 @@ void SolenoidCurrent::_latch(uint8_t index, uint8_t fault)
  */
 void SolenoidCurrent::_leak(uint8_t index, uint16_t counts)
 {
+  _noteQuiet(index, counts);
   Channel& channel = _channel[index];
   const int32_t error =
       static_cast<int32_t>(counts) - static_cast<int32_t>(channel.baseline);
@@ -421,10 +727,127 @@ void SolenoidCurrent::_resetHold(uint8_t index)
 }
 
 
+// ========== Cycle record ==========
+
+/**
+ * Starts a new hold record and counts one lifetime cycle.
+ *
+ * @param index Channel whose hold just committed.
+ * @return Nothing.
+ */
+void SolenoidCurrent::_openCycle(uint8_t index)
+{
+  Channel& channel = _channel[index];
+  channel.phase = module_protocol::kSolenoidCycleLive;
+  channel.quietSum = 0;
+  channel.rippleSum = 0;
+  channel.quietCount = 0;
+  channel.minCounts = 0;
+  channel.maxCounts = 0;
+  channel.dropPeakSum = 0;
+  channel.falls = 0;
+  channel.liveMs = 0;
+  channel.closedMs = 0;
+  if (channel.lifeCycles < 0xFFFFFFFFUL)
+  {
+    channel.lifeCycles = channel.lifeCycles + 1U;
+  }
+}
+
+/**
+ * Freezes the live record, adds its whole seconds to the lifetime
+ * total, and arms a totals save. A hold that is not live does
+ * nothing.
+ *
+ * @param index Channel whose hold just opened.
+ * @param nowMs Milliseconds from update. Unsigned wrap is valid.
+ * @return Nothing.
+ */
+void SolenoidCurrent::_closeCycle(uint8_t index, uint32_t nowMs)
+{
+  Channel& channel = _channel[index];
+  if (channel.phase != module_protocol::kSolenoidCycleLive)
+  {
+    return;
+  }
+  const uint32_t duration = nowMs - channel.holdSinceMs;
+  channel.closedMs = duration;
+  channel.liveMs = duration;
+  channel.phase = module_protocol::kSolenoidCycleClosed;
+  addSaturating(&channel.lifeSeconds, duration / 1000UL);
+  _armSave();
+}
+
+/**
+ * Folds one quiet sample into the cycle and the lifetime.
+ * The distance is from the baseline before this sample moves it.
+ *
+ * @param index Channel that leaked a sample.
+ * @param counts Latest sample.
+ * @return Nothing.
+ */
+void SolenoidCurrent::_noteQuiet(uint8_t index, uint16_t counts)
+{
+  Channel& channel = _channel[index];
+  const uint16_t baseline = channel.baseline;
+  const uint16_t distance = counts > baseline
+                                ? static_cast<uint16_t>(counts - baseline)
+                                : static_cast<uint16_t>(baseline - counts);
+  channel.quietSum += counts;
+  channel.rippleSum += distance;
+  if (channel.quietCount == 0)
+  {
+    channel.minCounts = counts;
+    channel.maxCounts = counts;
+  }
+  else
+  {
+    if (counts < channel.minCounts)
+    {
+      channel.minCounts = counts;
+    }
+    if (counts > channel.maxCounts)
+    {
+      channel.maxCounts = counts;
+    }
+  }
+  channel.quietCount += 1ULL;
+  channel.lifeQuietSum += counts;
+  channel.lifeQuietCount += 1ULL;
+}
+
+/**
+ * Counts one confirmed fall and keeps its rise above the frozen
+ * baseline. The count stops at 65535, and the average stops with it.
+ *
+ * @param index Channel that just confirmed a fall.
+ * @return Nothing.
+ */
+void SolenoidCurrent::_noteFall(uint8_t index)
+{
+  Channel& channel = _channel[index];
+  const uint16_t baseline = channel.baseline;
+  const uint16_t rise = channel.bumpPeak > baseline
+                            ? static_cast<uint16_t>(channel.bumpPeak - baseline)
+                            : 0;
+  if (channel.falls < kCountCeiling)
+  {
+    channel.falls = static_cast<uint16_t>(channel.falls + 1U);
+    channel.dropPeakSum += rise;
+  }
+  if (channel.lifeFalls < kCountCeiling)
+  {
+    channel.lifeFalls = static_cast<uint16_t>(channel.lifeFalls + 1U);
+    channel.lifeDropPeakSum += rise;
+  }
+}
+
+
 // ========== Fault image ==========
 
 /**
- * Polls the EEPROM port and arms at most one byte.
+ * Polls the EEPROM port and arms at most one byte. A fault pair
+ * that still differs is programmed before a totals byte.
  *
  * @return Nothing.
  */
@@ -437,11 +860,26 @@ void SolenoidCurrent::_serviceStore()
     {
       return;
     }
-    if (_inFlightAddress < sizeof(_image))
+    // A close that restarts the save must not advance the new step
+    // when the previous slot's byte finishes.
+    if (_inFlightTotals)
+    {
+      if (_saveActive && _inFlightSlot == _saveSlot &&
+          _inFlightStep == _saveStep)
+      {
+        _saveStep = static_cast<uint16_t>(_saveStep + 1U);
+        if (_saveStep > kSlotBytes)
+        {
+          _saveActive = false;
+        }
+      }
+    }
+    else if (_inFlightAddress < sizeof(_image))
     {
       _image[_inFlightAddress] = _inFlightValue;
     }
     _inFlight = false;
+    _inFlightTotals = false;
   }
   if (_eeprom.busy())
   {
@@ -449,15 +887,20 @@ void SolenoidCurrent::_serviceStore()
   }
   uint16_t address = 0;
   uint8_t value = kBlank;
-  if (!_selectByte(&address, &value))
+  if (_selectByte(&address, &value))
   {
+    if (_eeprom.startWrite(address, value))
+    {
+      _inFlight = true;
+      _inFlightTotals = false;
+      _inFlightAddress = address;
+      _inFlightValue = value;
+    }
     return;
   }
-  if (_eeprom.startWrite(address, value))
+  if (_saveActive)
   {
-    _inFlight = true;
-    _inFlightAddress = address;
-    _inFlightValue = value;
+    _programTotalsByte();
   }
 }
 
@@ -560,4 +1003,192 @@ uint8_t SolenoidCurrent::_interpret(uint8_t reason, uint8_t inverse)
 bool SolenoidCurrent::_isFault(uint8_t reason)
 {
   return reason == kDropout || reason == kShort || reason == kUnder;
+}
+
+
+// ========== Totals image ==========
+
+/**
+ * Loads the newest valid totals slot into the lifetime fields.
+ * The cycle record stays empty. A blank ring leaves the zeros.
+ *
+ * @return Nothing.
+ */
+void SolenoidCurrent::_loadTotals()
+{
+  uint32_t bestSequence = 0;
+  bool found = false;
+  const uint8_t channels =
+      _count < kTotalsChannels ? _count : kTotalsChannels;
+  for (uint8_t slot = 0; slot < kSlotCount; ++slot)
+  {
+    const uint16_t base = static_cast<uint16_t>(
+        kTotalsBase + static_cast<uint16_t>(slot) * kSlotBytes);
+    if (static_cast<uint32_t>(base) + kSlotBytes > _eeprom.length())
+    {
+      break;
+    }
+    if (_eeprom.read(base) != kMagic)
+    {
+      continue;
+    }
+    for (uint16_t index = 0; index < kSlotBytes; ++index)
+    {
+      _saveImage[index] =
+          _eeprom.read(static_cast<uint16_t>(base + index));
+    }
+    const uint8_t crc = module_protocol::crc8Smbus(
+        _saveImage + 2, static_cast<size_t>(kSlotBytes - 2));
+    if (crc != _saveImage[1])
+    {
+      continue;
+    }
+    const uint32_t sequence = readLe32(_saveImage + 2);
+    if (found && sequence <= bestSequence)
+    {
+      continue;
+    }
+    found = true;
+    bestSequence = sequence;
+    for (uint8_t channel = 0; channel < channels; ++channel)
+    {
+      const uint16_t offset = static_cast<uint16_t>(
+          6U + static_cast<uint16_t>(channel) * kRecordBytes);
+      _applyRecord(channel, _saveImage + offset);
+    }
+  }
+  if (found)
+  {
+    _nextSequence = bestSequence + 1U;
+  }
+}
+
+/**
+ * Queues one totals slot from the RAM totals. A save already
+ * running starts again on the next slot.
+ *
+ * @return Nothing.
+ */
+void SolenoidCurrent::_armSave()
+{
+  _saveSequence = _nextSequence;
+  _nextSequence = _nextSequence + 1U;
+  _saveSlot = static_cast<uint8_t>((_saveSequence - 1U) % kSlotCount);
+  _fillImage(_saveImage, _saveSequence);
+  _saveStep = 0;
+  _saveActive = true;
+}
+
+/**
+ * Fills one slot image from the first four channels. Little-endian.
+ * The magic is stored, and the CRC covers the bytes after it.
+ *
+ * @param image 128-byte destination.
+ * @param sequence Sequence stored in the slot.
+ * @return Nothing.
+ */
+void SolenoidCurrent::_fillImage(uint8_t* image, uint32_t sequence) const
+{
+  for (uint16_t index = 0; index < kSlotBytes; ++index)
+  {
+    image[index] = 0;
+  }
+  image[0] = kMagic;
+  writeLe32(image + 2, sequence);
+  const uint8_t channels =
+      _count < kTotalsChannels ? _count : kTotalsChannels;
+  for (uint8_t channel = 0; channel < channels; ++channel)
+  {
+    const uint16_t offset = static_cast<uint16_t>(
+        6U + static_cast<uint16_t>(channel) * kRecordBytes);
+    uint8_t* record = image + offset;
+    const Channel& item = _channel[channel];
+    writeLe32(record, item.lifeCycles);
+    writeLe32(record + 4, item.lifeSeconds);
+    writeLe16(record + 8, item.lifeFalls);
+    writeLe32(record + 10, item.lifeDropPeakSum);
+    writeLe64(record + 14, item.lifeQuietSum);
+    writeLe64(record + 22, item.lifeQuietCount);
+  }
+  image[1] = module_protocol::crc8Smbus(
+      image + 2, static_cast<size_t>(kSlotBytes - 2));
+}
+
+/**
+ * Copies one stored channel record into the lifetime fields.
+ *
+ * @param index Channel to fill. The caller limits this to the
+ *        channels this watcher owns.
+ * @param record 30-byte little-endian record.
+ * @return Nothing.
+ */
+void SolenoidCurrent::_applyRecord(uint8_t index, const uint8_t* record)
+{
+  Channel& channel = _channel[index];
+  channel.lifeCycles = readLe32(record);
+  channel.lifeSeconds = readLe32(record + 4);
+  channel.lifeFalls = readLe16(record + 8);
+  channel.lifeDropPeakSum = readLe32(record + 10);
+  channel.lifeQuietSum = readLe64(record + 14);
+  channel.lifeQuietCount = readLe64(record + 22);
+}
+
+/**
+ * Arms one changed byte of the queued slot. A matching byte is
+ * skipped. The magic is cleared first and written last.
+ *
+ * @return Nothing.
+ */
+void SolenoidCurrent::_programTotalsByte()
+{
+  const uint16_t base = static_cast<uint16_t>(
+      kTotalsBase + static_cast<uint16_t>(_saveSlot) * kSlotBytes);
+  // Step 0 clears offset 0. Steps 1..126 write offsets 2..127.
+  // Step 127 writes the CRC. Step 128 writes the magic.
+  while (_saveStep <= kSlotBytes)
+  {
+    uint16_t offset = 0;
+    uint8_t value = 0;
+    if (_saveStep == 0)
+    {
+      offset = 0;
+      value = 0;
+    }
+    else if (_saveStep < kSlotBytes - 1U)
+    {
+      offset = static_cast<uint16_t>(_saveStep + 1U);
+      value = _saveImage[offset];
+    }
+    else if (_saveStep == kSlotBytes - 1U)
+    {
+      offset = 1;
+      value = _saveImage[1];
+    }
+    else
+    {
+      offset = 0;
+      value = kMagic;
+    }
+    const uint16_t address = static_cast<uint16_t>(base + offset);
+    if (address >= _eeprom.length())
+    {
+      _saveActive = false;
+      return;
+    }
+    if (_eeprom.read(address) != value)
+    {
+      if (_eeprom.startWrite(address, value))
+      {
+        _inFlight = true;
+        _inFlightTotals = true;
+        _inFlightAddress = address;
+        _inFlightValue = value;
+        _inFlightStep = _saveStep;
+        _inFlightSlot = _saveSlot;
+      }
+      return;
+    }
+    _saveStep = static_cast<uint16_t>(_saveStep + 1U);
+  }
+  _saveActive = false;
 }

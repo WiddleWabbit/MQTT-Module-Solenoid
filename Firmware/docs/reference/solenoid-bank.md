@@ -111,7 +111,8 @@ different channel drops only that `S_EN`.
 An accepted `SET` restarts the silence window, including one that
 replies `Busy`, and including on for a channel that is already
 holding. `GET`, `PING`, `GET_IDENTITY`, `GET_FAULT`, `RESET_SOLENOID`,
-and a `SET` of a faulted channel do not. A rejected index or level
+`GET_SOLENOID_CYCLE`, `GET_SOLENOID_TOTALS`, and a `SET` of a faulted
+channel do not. A rejected index or level
 does not. The window also starts on the first `update()`.
 When it elapses, every desired bit clears, which aborts a pulse the
 same way `SET` off does.
@@ -145,6 +146,8 @@ main owns the values. They are listed on the
 | `commandSilenceMs` | `COMMAND_SILENCE_MS` | Off after the last accepted set |
 
 `kCapacitorSlots` is 3, shared with `AvrSolenoidPort::kCapacitorCount`.
+A `channelCount` above `SolenoidCurrent::kChannelSlots` (4) is stored
+as 4.
 
 ## Tests
 
