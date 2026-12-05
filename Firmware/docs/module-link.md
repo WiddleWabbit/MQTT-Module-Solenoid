@@ -32,22 +32,28 @@ command whose check does not match, leaves the board at `0x0A`.
 Ping asks if the board is there. The answer is simply ok.
 
 Identity reports a solenoid module, protocol version 1, board revision
-1, and firmware revision 4.
+1, and firmware revision 5.
 
-The solenoid count is 4, including while a channel is pulsing. A
-solenoid read, turn-on, or turn-off is stored or answered at once. The
-switches move later, on the bank. A channel is reported on only once
-it is holding. Until then, including during its pulse, the board
-answers that channel as busy. The pulse timings are on the
+The solenoid count is 4, including while a channel is pulsing and
+while the startup check is still running. A solenoid read, turn-on,
+or turn-off is stored or answered at once. The switches move later,
+on the bank. A channel is reported on only after it is holding and
+the hold has stayed clear through the settle and the confirm. Until
+then, including during its pulse, and until the startup check has
+classified it, the board answers that channel as busy. A missing
+coil is answered disconnected. A stored fault is answered fault.
+The pulse timings and the check are on the
 [solenoid bank](solenoid-bank.md) page.
 
 A fault read lists one reason for each channel. A reset command
-clears one channel and answers off. A cycle read returns the hold
-record for one channel, and a totals read returns the figures kept
-across a power cycle. Both are described on the
-[solenoid current](solenoid-current.md) page. Echo is answered as
-unknown. Any other command this board does not implement is answered
-the same way.
+clears one channel and answers off. A check command, with an empty
+payload, asks the board to look again for missing coils. The answer
+is busy until the sweep that command started has finished, then ok.
+A cycle read returns the hold record for one channel, and a totals
+read returns the figures kept across a power cycle. Both are
+described on the [solenoid current](solenoid-current.md) page. Echo
+is answered as unknown. Any other command this board does not
+implement is answered the same way.
 
 A command that is the wrong size is refused. A refused address command
 sends no answer and leaves the address unchanged. Other refusals send

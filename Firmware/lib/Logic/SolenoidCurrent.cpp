@@ -7,6 +7,8 @@ namespace
 constexpr uint8_t kDropout = module_protocol::kSolenoidFaultDropout;
 constexpr uint8_t kShort = module_protocol::kSolenoidFaultShort;
 constexpr uint8_t kUnder = module_protocol::kSolenoidFaultUndercurrent;
+constexpr uint8_t kNoPower = module_protocol::kSolenoidFaultNoPower;
+constexpr uint8_t kPowerLost = module_protocol::kSolenoidFaultPowerLost;
 constexpr uint16_t kCountCeiling = 65535;
 
 /**
@@ -222,6 +224,7 @@ SolenoidCurrent::SolenoidCurrent(ISolenoidSense& sense, IEeprom& eeprom,
     _shortLimitUs(static_cast<uint32_t>(config.shortLimitMs) * 1000UL),
     _underCounts(config.underCounts),
     _underLimitUs(static_cast<uint32_t>(config.underLimitMs) * 1000UL),
+    _disconnectCounts(config.disconnectCounts),
     _shift(config.baselineShift > 30 ? static_cast<uint8_t>(30)
                                     : config.baselineShift),
     _seedSamples(config.seedSamples == 0 ? static_cast<uint8_t>(1)
@@ -259,6 +262,10 @@ SolenoidCurrent::SolenoidCurrent(ISolenoidSense& sense, IEeprom& eeprom,
     channel.shortUs = 0;
     channel.underOpen = false;
     channel.underUs = 0;
+    channel.disconnectOpen = false;
+    channel.disconnectUs = 0;
+    channel.absent = false;
+    channel.proven = false;
     channel.phase = module_protocol::kSolenoidCycleNone;
     channel.quietSum = 0;
     channel.rippleSum = 0;
@@ -335,7 +342,9 @@ void SolenoidCurrent::update(uint32_t nowMs, const bool* holding)
     channel.liveMs = nowMs - channel.holdSinceMs;
     const bool settled =
         static_cast<uint32_t>(nowMs - channel.holdSinceMs) >= _settleMs;
-    armed[index] = settled && channel.reason == module_protocol::kFaultNone;
+    armed[index] = settled &&
+                   channel.reason == module_protocol::kFaultNone &&
+                   !channel.absent;
     _sense.watch(index, armed[index]);
   }
 
@@ -346,11 +355,27 @@ void SolenoidCurrent::update(uint32_t nowMs, const bool* holding)
     {
       continue;
     }
-    if (_channel[sample.index].reason != module_protocol::kFaultNone)
+    if (_channel[sample.index].reason != module_protocol::kFaultNone ||
+        _channel[sample.index].absent)
     {
       continue;
     }
     _onSample(sample.index, sample);
+  }
+
+  const uint32_t proveMs =
+      static_cast<uint32_t>(_settleMs) + (_underLimitUs / 1000UL);
+  for (uint8_t index = 0; index < _count; ++index)
+  {
+    Channel& channel = _channel[index];
+    if (!channel.held || channel.reason != module_protocol::kFaultNone ||
+        channel.absent)
+    {
+      channel.proven = false;
+      continue;
+    }
+    channel.proven =
+        static_cast<uint32_t>(nowMs - channel.holdSinceMs) >= proveMs;
   }
 
   _serviceStore();
@@ -369,6 +394,82 @@ uint8_t SolenoidCurrent::reason(uint8_t index) const
     return module_protocol::kFaultNone;
   }
   return _channel[index].reason;
+}
+
+/**
+ * Reports whether the channel is an open coil. A latched fault
+ * is not an open coil. The flag survives the hold opening.
+ * reset clears it. It is not stored.
+ *
+ * @param index Zero-based channel.
+ * @return True when the channel is disconnected.
+ */
+bool SolenoidCurrent::disconnected(uint8_t index) const
+{
+  if (index >= _count)
+  {
+    return false;
+  }
+  return _channel[index].absent;
+}
+
+/**
+ * Reports whether the hold has stayed clear through the settle
+ * and the under-current window.
+ *
+ * @param index Zero-based channel.
+ * @return True when the channel may be reported on.
+ */
+bool SolenoidCurrent::proven(uint8_t index) const
+{
+  if (index >= _count)
+  {
+    return false;
+  }
+  return _channel[index].proven;
+}
+
+/**
+ * Sets or clears the open-coil flag. A channel that already
+ * holds a reason is left unchanged. This does not write EEPROM.
+ *
+ * @param index Zero-based channel.
+ * @param absent True when the coil reads as missing.
+ * @return Nothing.
+ */
+void SolenoidCurrent::setDisconnected(uint8_t index, bool absent)
+{
+  if (index >= _count)
+  {
+    return;
+  }
+  if (_channel[index].reason != module_protocol::kFaultNone)
+  {
+    return;
+  }
+  _channel[index].absent = absent;
+  if (!absent)
+  {
+    _channel[index].disconnectOpen = false;
+    _channel[index].disconnectUs = 0;
+  }
+}
+
+/**
+ * Latches a reason when the channel is still clear. The first
+ * reason wins. An index outside the count does nothing.
+ *
+ * @param index Zero-based channel.
+ * @param fault Reason byte.
+ * @return Nothing.
+ */
+void SolenoidCurrent::latchIfClear(uint8_t index, uint8_t fault)
+{
+  if (index >= _count)
+  {
+    return;
+  }
+  _latch(index, fault);
 }
 
 /**
@@ -462,8 +563,9 @@ uint8_t SolenoidCurrent::readTotals(uint8_t index, uint8_t* dest) const
 }
 
 /**
- * Clears the RAM reason for one channel. The stored pair clears
- * on later updates. An index outside the count does nothing.
+ * Clears the RAM reason and the open-coil flag for one channel.
+ * The stored pair clears on later updates. An index outside the
+ * count does nothing.
  *
  * @param index Zero-based channel.
  * @return Nothing.
@@ -475,6 +577,10 @@ void SolenoidCurrent::reset(uint8_t index)
     return;
   }
   _channel[index].reason = module_protocol::kFaultNone;
+  _channel[index].absent = false;
+  _channel[index].proven = false;
+  _channel[index].disconnectOpen = false;
+  _channel[index].disconnectUs = 0;
 }
 
 /**
@@ -512,7 +618,10 @@ uint8_t SolenoidCurrent::count() const
 // ========== Samples ==========
 
 /**
- * Judges one sample for a channel that is armed.
+ * Judges one sample for a channel that is armed. A sample at or
+ * below the open-coil level only feeds that streak. It does not
+ * count as under-current and it does not move the baseline, so a
+ * later mid-band level can confirm on its own.
  *
  * @param index Channel the sample belongs to.
  * @param sample Counts, sequence, and gap flag.
@@ -557,6 +666,29 @@ void SolenoidCurrent::_onSample(uint8_t index, const SolenoidSample& sample)
     channel.shortOpen = false;
     channel.shortUs = 0;
   }
+
+  if (sample.counts <= _disconnectCounts)
+  {
+    channel.underOpen = false;
+    channel.underUs = 0;
+    if (channel.disconnectOpen)
+    {
+      channel.disconnectUs += deltaUs;
+    }
+    else
+    {
+      channel.disconnectOpen = true;
+      channel.disconnectUs = 0;
+    }
+    if (channel.disconnectUs >= _underLimitUs)
+    {
+      channel.absent = true;
+    }
+    return;
+  }
+
+  channel.disconnectOpen = false;
+  channel.disconnectUs = 0;
 
   if (sample.counts <= _underCounts)
   {
@@ -706,6 +838,8 @@ void SolenoidCurrent::_resetStreak(uint8_t index)
   channel.shortUs = 0;
   channel.underOpen = false;
   channel.underUs = 0;
+  channel.disconnectOpen = false;
+  channel.disconnectUs = 0;
 }
 
 /**
@@ -719,6 +853,7 @@ void SolenoidCurrent::_resetHold(uint8_t index)
 {
   Channel& channel = _channel[index];
   channel.held = false;
+  channel.proven = false;
   channel.seeded = false;
   channel.seedCount = 0;
   channel.seedSum = 0;
@@ -991,6 +1126,14 @@ uint8_t SolenoidCurrent::_interpret(uint8_t reason, uint8_t inverse)
   {
     return kUnder;
   }
+  if (inverse == static_cast<uint8_t>(~kNoPower))
+  {
+    return kNoPower;
+  }
+  if (inverse == static_cast<uint8_t>(~kPowerLost))
+  {
+    return kPowerLost;
+  }
   return kDropout;
 }
 
@@ -998,11 +1141,13 @@ uint8_t SolenoidCurrent::_interpret(uint8_t reason, uint8_t inverse)
  * Reports whether the byte is a solenoid fault reason.
  *
  * @param reason Candidate reason.
- * @return True for dropout, short, or under-current.
+ * @return True for dropout, short, under-current, no-power,
+ *         or power-lost.
  */
 bool SolenoidCurrent::_isFault(uint8_t reason)
 {
-  return reason == kDropout || reason == kShort || reason == kUnder;
+  return reason == kDropout || reason == kShort || reason == kUnder ||
+         reason == kNoPower || reason == kPowerLost;
 }
 
 

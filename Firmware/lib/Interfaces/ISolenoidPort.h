@@ -22,6 +22,14 @@ public:
   virtual void setHoldRail(bool on) = 0;
 
   /**
+   * Reads the hold-rail power-good pin. S_PWR_PG in main.cpp.
+   * High means the buck has raised power-good.
+   *
+   * @return True when the pin reads high.
+   */
+  virtual bool holdRailGood() const = 0;
+
+  /**
    * Drives one channel's hold switch. S_EN in main.cpp. High
    * connects the hold rail to that channel.
    *

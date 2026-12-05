@@ -6,8 +6,9 @@
 
 Each channel has a current measurement. While a channel is holding,
 this firmware watches that current for a plunger that drops out, a
-short, and a coil that is drawing too little. The first one to be
-confirmed is kept.
+short, a coil that is drawing too little, and a coil that is drawing
+nothing. The first confirmed fault is kept. An open coil is separate
+from that fault.
 
 ## What it is for
 
@@ -40,20 +41,41 @@ are. The channel is not pulsed again.
 
 ## Short and under-current
 
-A short is 690 mA, held for 30 ms. Under-current is 34 mA or less,
-held for 30 ms. Both use the same 50 ms wait as the baseline. A
-reading at the top of the scale counts toward that same 30 ms,
-because 690 mA is below the top of the scale. The first confirmed
-reason is the one that is kept.
+A short is 690 mA, held for 30 ms. Under-current is from just above
+10 mA through 100 mA, held for 30 ms. Both use the same 50 ms wait as
+the baseline. A reading at the top of the scale counts toward that
+same 30 ms, because 690 mA is below the top of the scale. The first
+confirmed reason is the one that is kept.
+
+At or below 10 mA, held for the same 30 ms, the coil is disconnected.
+That reading is checked before under-current. It does not count
+toward the under-current time, and it does not set the baseline, so
+a later reading in the under-current band can confirm on its own. A
+mid-band reading that then falls to 10 mA or below becomes an open
+coil. The hold opens. The reason stays clear, and nothing is stored.
+The flag stays until a reset, or until a later presence check finds
+current. The 15 minute window does not clear it.
+
+The hold is treated as proven only after the 50 ms settle and the
+30 ms confirm have both passed with no under-current and no open
+coil. Until then the channel is still busy. The bank page says when
+that answer is sent.
+
+A rail that never raises power-good within one second, and a rail
+that loses power-good after it had it, are stored faults as well.
+They are raised by the bank, on the
+[solenoid bank](solenoid-bank.md) page. A dead rail is one of those
+faults. It is not an open coil.
 
 ## Keeping the fault
 
 The reason is stored so that a reset or a loss of power brings it
-back. Clearing it writes that stored copy back to blank over later
-passes, one byte at a time. Until that copy is blank, a power loss
-brings the fault back. Asking for the channel while it is faulted
+back. An open coil is not part of that copy. Clearing a fault writes
+the stored copy back to blank over later passes, one byte at a time.
+Until that copy is blank, a power loss brings the fault back. Asking
+for the channel while it is faulted, or while it is disconnected,
 does not turn it on, and it does not restart the 15 minute window.
-Turning it off does not clear the fault.
+Turning it off does not clear either one.
 
 The thresholds and the times are set in main. They are listed on the
 [reference](reference/solenoid-current.md).

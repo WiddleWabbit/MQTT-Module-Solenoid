@@ -284,6 +284,20 @@ void ModuleLink::_handleCommand(uint8_t command, const uint8_t* payload,
       }
       return;
 
+    case module_protocol::kCmdCheckSolenoids:
+      if (payloadLen != 0)
+      {
+        _replyStatus(module_protocol::kStatusBadLength);
+        return;
+      }
+      if (_bank.requestCheck() == SolenoidAccess::Busy)
+      {
+        _replyStatus(module_protocol::kStatusBusy);
+        return;
+      }
+      _replyStatus(module_protocol::kStatusOk);
+      return;
+
     default:
       _replyStatus(module_protocol::kStatusUnknownCmd);
       return;

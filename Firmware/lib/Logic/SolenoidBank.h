@@ -17,7 +17,10 @@
  * while they are off the bank. pulseMs is how long the pulse tie
  * stays on. commandSilenceMs is how long the holds stay up after
  * the last accepted set. The motherboard resends that set about
- * once a minute while an output should stay on.
+ * once a minute while an output should stay on. probeMs is how
+ * long one presence check closes the hold. probeGapMs is the
+ * pause before the next channel. powerGoodMs is how long the
+ * bank waits for power-good after it enables the rail.
  */
 struct SolenoidConfig
 {
@@ -26,6 +29,9 @@ struct SolenoidConfig
   uint32_t chargeMs;
   uint32_t pulseMs;
   uint32_t commandSilenceMs;
+  uint32_t probeMs;
+  uint32_t probeGapMs;
+  uint32_t powerGoodMs;
 };
 
 /**
@@ -52,9 +58,11 @@ struct SolenoidView
  * Four sprinkler channels. A turn-on waits out the charge time, dumps
  * the selected capacitors into one channel, then leaves the hold
  * switch on. Turn-off drops that hold. One pulse runs at a time.
- * The hold rail turns on at the first update and stays on.
- * A latched current fault opens that channel and keeps it off
- * until reset.
+ * The hold rail turns on once power-good can be read. A missing
+ * or lost power-good is stored per channel and the rail is driven
+ * off until the last of those reasons is reset. A startup sweep
+ * closes each hold briefly and classifies an open coil. A latched
+ * current fault opens that channel and keeps it off until reset.
  *
  * count, state, setDesired, reset, readFault, readCycle, and
  * readTotals may run from the TWI interrupt. update runs from the
@@ -96,9 +104,10 @@ public:
   SolenoidBank& operator=(const SolenoidBank& other) = delete;
 
   /**
-   * Turns the hold rail on, drops holds that are no longer wanted,
-   * and advances at most one pulse. The first call starts the charge
-   * clock and the silence window.
+   * Services the hold rail and the presence sweep, drops holds that
+   * are no longer wanted, and advances at most one pulse. The first
+   * call starts the charge clock and the silence window. A pulse
+   * waits until the sweep has classified every channel.
    *
    * @param nowMs Milliseconds from the same clock as the last call.
    *        Unsigned wrap is valid.
@@ -114,10 +123,12 @@ public:
   uint8_t count() const;
 
   /**
-   * Reports one channel. Fault when a current fault is latched. Off
-   * when it is not wanted. On when the hold is committed. Busy when
-   * it is wanted and the pulse has not finished. Rejected when the
-   * index is outside the count.
+   * Reports one channel. Fault when a current fault is latched.
+   * Disconnected when the coil is open. Busy until the sweep has
+   * classified it, and Busy again until a committed hold has stayed
+   * clear through the prove window. Off when it is not wanted. On
+   * when that window has passed. Rejected when the index is outside
+   * the count.
    *
    * @param index Zero-based channel.
    * @return Access and, when Ok, the wire state.
@@ -126,11 +137,12 @@ public:
 
   /**
    * Stores on or off for one channel and restarts the silence window.
-   * Off is Ok immediately. On is Busy until the pulse has cleaned up,
-   * or Ok when that channel is already holding. A faulted channel
-   * answers fault and does not store the level or restart the
-   * window. A bad index or a level other than off or on is Rejected
-   * and does not restart the window.
+   * Off is Ok once the channel has been classified. On is Busy until
+   * the hold has been proved, or Ok when that channel is already
+   * proved on. A faulted channel answers fault. An open coil answers
+   * disconnected. Neither stores the level or restarts the window.
+   * A bad index or a level other than off or on is Rejected and
+   * does not restart the window.
    *
    * @param index Zero-based channel.
    * @param level kSolenoidStateOff or kSolenoidStateOn.
@@ -139,9 +151,10 @@ public:
   SolenoidView setDesired(uint8_t index, uint8_t level);
 
   /**
-   * Clears one channel's fault and leaves it off. The pin drops on
-   * the next update. The silence window stays where it is. A bad
-   * index is Rejected.
+   * Clears one channel's fault and open-coil flag and leaves it off.
+   * The pin drops on the next update. The silence window stays
+   * where it is. A bad index is Rejected. The reply is off. A later
+   * rail restart classifies the channel again.
    *
    * @param index Zero-based channel.
    * @return Access and, when Ok, the wire state.
@@ -174,11 +187,28 @@ public:
    */
   uint8_t readTotals(uint8_t index, uint8_t* dest) const;
 
+  /**
+   * Latches a presence sweep. The first reply is Busy. A later
+   * call is Ok once that sweep has finished, including a sweep
+   * that was already running. A second call while one is waiting
+   * does not start another. Ok has an empty payload.
+   *
+   * @return Busy while the sweep is still owed, otherwise Ok.
+   */
+  SolenoidAccess requestCheck();
+
 private:
   enum class Phase : uint8_t
   {
     Idle,
     Pulsing
+  };
+
+  enum class SweepPhase : uint8_t
+  {
+    Idle,
+    Energized,
+    Gap
   };
 
   /**
@@ -251,26 +281,140 @@ private:
   SolenoidView _view(uint8_t index) const;
 
   /**
-   * Clears the desired bit on every faulted channel.
+   * Clears the desired bit on every faulted or open channel.
    *
    * @return Nothing.
    */
   void _applyFaults();
 
+  /**
+   * Enables the rail, waits out power-good, and runs the sweep.
+   * A power-good fault drives the rail low and opens holds.
+   *
+   * @param nowMs Milliseconds from update.
+   * @return Nothing.
+   */
+  void _servicePowerAndSweep(uint32_t nowMs);
+
+  /**
+   * Steps the presence sweep. A zero probe and gap finish every
+   * channel in this call. A channel that already holds a reason
+   * is not energized.
+   *
+   * @param nowMs Milliseconds from update.
+   * @return Nothing.
+   */
+  void _advanceSweep(uint32_t nowMs);
+
+  /**
+   * Starts a sweep at channel 0.
+   *
+   * @return Nothing.
+   */
+  void _beginSweep();
+
+  /**
+   * Marks the sweep finished. A check that was waiting becomes ready.
+   *
+   * @return Nothing.
+   */
+  void _finishSweep();
+
+  /**
+   * Drains samples for the probe channel. A short sample is remembered.
+   *
+   * @return True when any sample was at or above the short level.
+   */
+  bool _consumeProbeSamples();
+
+  /**
+   * Opens the probe switch and records short, disconnected, or present.
+   * A window with no sample is present.
+   *
+   * @param asShort True when a short sample aborted the window.
+   * @return Nothing.
+   */
+  void _closeProbe(bool asShort);
+
+  /**
+   * Turns the probe switch off when a sweep is energizing one channel.
+   *
+   * @return Nothing.
+   */
+  void _cancelProbePin();
+
+  /**
+   * Latches one power-good reason on every channel that is still clear.
+   *
+   * @param fault kSolenoidFaultNoPower or kSolenoidFaultPowerLost.
+   * @return Nothing.
+   */
+  void _latchPower(uint8_t fault);
+
+  /**
+   * Drives the rail low, opens holds, and completes a waiting check.
+   * The stored reason is left as it is.
+   *
+   * @return Nothing.
+   */
+  void _failPower();
+
+  /**
+   * Reports whether any channel holds a power-good reason.
+   *
+   * @return True when the rail must stay off.
+   */
+  bool _anyPowerFault() const;
+
+  /**
+   * Reports whether no channel is wanted, holding, or pulsing.
+   *
+   * @return True when a command sweep may close holds.
+   */
+  bool _outputsIdle() const;
+
+  /**
+   * Turns the probe channel's converter on after the watcher has
+   * applied the hold mask.
+   *
+   * @return Nothing.
+   */
+  void _armProbeWatch();
+
   ISolenoidPort& _port;
+  ISolenoidSense& _sense;
   SolenoidCurrent _current;
   uint8_t _channelCount;
   uint8_t _capacitorCount;
   uint32_t _chargeMs;
   uint32_t _pulseMs;
   uint32_t _silenceMs;
+  uint32_t _probeMs;
+  uint32_t _probeGapMs;
+  uint32_t _powerGoodMs;
+  uint16_t _disconnectCounts;
+  uint16_t _shortCounts;
   uint8_t _active;
+  uint8_t _sweepIndex;
   uint32_t _pulseStartedMs;
   uint32_t _lastReleaseMs;
   uint32_t _silenceAnchor;
+  uint32_t _railSinceMs;
+  uint32_t _sweepSinceMs;
+  uint16_t _probeLastCounts;
   Phase _phase;
+  SweepPhase _sweepPhase;
   bool _booted;
   bool _silenceRestarted;
+  bool _railOn;
+  bool _pgSeen;
+  bool _sweepActive;
+  bool _sweepDone;
+  bool _checkWanted;
+  bool _checkReady;
+  bool _probeSawSample;
+  bool _probeSawShort;
   bool _desired[SolenoidCurrent::kChannelSlots];
   bool _holding[SolenoidCurrent::kChannelSlots];
+  bool _seen[SolenoidCurrent::kChannelSlots];
 };

@@ -31,9 +31,15 @@ startup drives it low before the seated line goes low. A plug-in finds
 the valves off.
 
 The select line is an input with a pull-up. The current-sense lines
-and the hold-rail power-good line are inputs. The converter is
-enabled before the seated line goes low. The programming header is
+are inputs. The hold-rail power-good line is an open-drain input
+with the internal pull-up, through 1 kΩ on the board. The converter
+is enabled before the seated line goes low. The programming header is
 left alone.
+
+The hold rail stays off until a pass turns it on and power-good
+rises. A power-good fault drives the enable low and leaves it driven
+low. The enable is pulled up on the board, so releasing the pin would
+turn the rail back on.
 
 The board stays silent on the bus until a pass sees the select line
 low.
@@ -41,14 +47,18 @@ low.
 ## Each pass
 
 A pass steps the solenoids, watches the channels that are holding,
-then reads the select line, and returns at once. A fault drops that
-channel's hold before the pass returns. The solenoid step runs to
-completion before a new command can change it. A pass does not wait,
-so a short select is still seen. The select timing and the address
-rules are on the [module link](module-link.md) page.
+then reads the select line, and returns at once. A fault, or a
+missing coil, drops that channel's hold before the pass returns. The
+solenoid step runs to completion before a new command can change it.
+A pass does not wait, so a short select is still seen. The select
+timing and the address rules are on the
+[module link](module-link.md) page.
 
-The first pass turns the hold rail on and leaves it on. A channel
-stays off until a command asks for it.
+The first pass turns the hold rail on and waits for power-good. Later
+passes check each coil, one slice at a time, and return at once. A
+channel stays off until that check has classified it and a command
+asks for it. Identity and the solenoid count are answered during the
+wait.
 
 Pins, the image build, and the pass in source order are on the
 [reference](reference/architecture.md).

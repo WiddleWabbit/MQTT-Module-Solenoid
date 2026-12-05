@@ -34,6 +34,7 @@ SolenoidSenseConfig fastSenseConfig()
   config.underLimitMs = 30;
   config.baselineShift = 8;
   config.seedSamples = 1;
+  config.disconnectCounts = 0;
   return config;
 }
 
@@ -479,7 +480,8 @@ void testShortNeedsThirtyMilliseconds()
 }
 
 /**
- * Ten low samples do not latch. Thirty-one do.
+ * Ten samples between the floors do not latch. Thirty-one do.
+ * Counts of zero are the open-coil band, so this uses 5.
  *
  * @return Nothing.
  */
@@ -488,14 +490,16 @@ void testUnderNeedsThirtyMilliseconds()
   bool held[kChannels] = {true, false, false, false};
 
   CurrentRig brief;
-  pushTimes(brief, 0, 0, 10);
+  pushTimes(brief, 0, 5, 10);
   brief.step(0, held);
   TEST_ASSERT_EQUAL_UINT8(0, brief.current.reason(0));
+  TEST_ASSERT_FALSE(brief.current.disconnected(0));
 
   CurrentRig heldUnder;
-  pushTimes(heldUnder, 0, 0, 31);
+  pushTimes(heldUnder, 0, 5, 31);
   heldUnder.step(0, held);
   TEST_ASSERT_EQUAL_UINT8(kUnder, heldUnder.current.reason(0));
+  TEST_ASSERT_FALSE(heldUnder.current.disconnected(0));
 }
 
 /**
@@ -1432,6 +1436,99 @@ void testOnePassArmsOneByte()
 }
 
 /**
+ * Thirty-one counts at or below the open-coil line set disconnected.
+ * The reason and the stored pair stay clear. Opening the hold keeps
+ * the flag. reset clears it. Ten samples do not set it.
+ *
+ * @return Nothing.
+ */
+void testDisconnectNeedsThirtyMilliseconds()
+{
+  SolenoidSenseConfig config = fastSenseConfig();
+  config.disconnectCounts = 12;
+  config.underCounts = 116;
+  bool held[kChannels] = {true, false, false, false};
+  bool idle[kChannels] = {};
+
+  CurrentRig brief(&config);
+  pushTimes(brief, 0, 0, 10);
+  brief.step(0, held);
+  TEST_ASSERT_FALSE(brief.current.disconnected(0));
+  TEST_ASSERT_EQUAL_UINT8(0, brief.current.reason(0));
+
+  CurrentRig open(&config);
+  pushTimes(open, 0, 0, 31);
+  open.step(0, held);
+  TEST_ASSERT_TRUE(open.current.disconnected(0));
+  TEST_ASSERT_EQUAL_UINT8(0, open.current.reason(0));
+  TEST_ASSERT_EQUAL_UINT8(0xFF, open.eeprom.bytes[0]);
+  TEST_ASSERT_EQUAL_UINT8(0xFF, open.eeprom.bytes[1]);
+  TEST_ASSERT_EQUAL_UINT8(0, open.eeprom.startCount);
+
+  open.step(40, idle);
+  TEST_ASSERT_TRUE(open.current.disconnected(0));
+  open.current.reset(0);
+  TEST_ASSERT_FALSE(open.current.disconnected(0));
+  TEST_ASSERT_EQUAL_UINT8(0, open.current.reason(0));
+}
+
+/**
+ * Zeros then a mid-band level latch under-current. A mid-band level
+ * then zeros is an open coil, and the under streak does not win.
+ *
+ * @return Nothing.
+ */
+void testDisconnectAndUnderKeepTheirOwnBands()
+{
+  SolenoidSenseConfig config = fastSenseConfig();
+  config.disconnectCounts = 12;
+  config.underCounts = 116;
+  bool held[kChannels] = {true, false, false, false};
+
+  CurrentRig underBand(&config);
+  pushTimes(underBand, 0, 0, 10);
+  underBand.step(0, held);
+  pushTimes(underBand, 0, 50, 31);
+  underBand.step(30, held);
+  TEST_ASSERT_EQUAL_UINT8(kUnder, underBand.current.reason(0));
+  TEST_ASSERT_FALSE(underBand.current.disconnected(0));
+
+  CurrentRig openBand(&config);
+  pushTimes(openBand, 0, 50, 20);
+  openBand.step(0, held);
+  pushTimes(openBand, 0, 0, 31);
+  openBand.step(30, held);
+  TEST_ASSERT_TRUE(openBand.current.disconnected(0));
+  TEST_ASSERT_EQUAL_UINT8(0, openBand.current.reason(0));
+  TEST_ASSERT_EQUAL_UINT8(0xFF, openBand.eeprom.bytes[0]);
+}
+
+/**
+ * A stored no-power pair boots as no-power. A complement-only
+ * power-lost pair boots as power-lost.
+ *
+ * @return Nothing.
+ */
+void testStoredPowerReasonsBootAsThemselves()
+{
+  const uint8_t noPower[] = {
+    module_protocol::kSolenoidFaultNoPower,
+    static_cast<uint8_t>(~module_protocol::kSolenoidFaultNoPower)
+  };
+  CurrentRig powered(nullptr, noPower, 2);
+  TEST_ASSERT_EQUAL_UINT8(module_protocol::kSolenoidFaultNoPower,
+                          powered.current.reason(0));
+
+  const uint8_t lost[] = {
+    0xFF,
+    static_cast<uint8_t>(~module_protocol::kSolenoidFaultPowerLost)
+  };
+  CurrentRig dropped(nullptr, lost, 2);
+  TEST_ASSERT_EQUAL_UINT8(module_protocol::kSolenoidFaultPowerLost,
+                          dropped.current.reason(0));
+}
+
+/**
  * Runs the current-watcher cases.
  *
  * @return Nothing.
@@ -1445,6 +1542,9 @@ void runSolenoidCurrentTests()
   RUN_TEST(testReturnAtEightMillisecondsLatches);
   RUN_TEST(testShortNeedsThirtyMilliseconds);
   RUN_TEST(testUnderNeedsThirtyMilliseconds);
+  RUN_TEST(testDisconnectNeedsThirtyMilliseconds);
+  RUN_TEST(testDisconnectAndUnderKeepTheirOwnBands);
+  RUN_TEST(testStoredPowerReasonsBootAsThemselves);
   RUN_TEST(testSamplesBeforeSettleAndWhileIdleAreIgnored);
   RUN_TEST(testDropoutOnOneChannelLeavesTheOtherClear);
   RUN_TEST(testGapCancelsAnOpenBump);

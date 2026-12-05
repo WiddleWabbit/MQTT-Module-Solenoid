@@ -14,7 +14,8 @@
  * bumpMinMs is how long a rise must stay up. bumpMaxMs is how long
  * the rise has to fall back, measured from the start of the rise.
  * baselineShift is the slow leak, a right shift. seedSamples is
- * the average that becomes the baseline.
+ * the average that becomes the baseline. disconnectCounts is the
+ * open-coil band, at or below. It is not a stored fault.
  */
 struct SolenoidSenseConfig
 {
@@ -30,13 +31,16 @@ struct SolenoidSenseConfig
   uint16_t underLimitMs;
   uint8_t baselineShift;
   uint8_t seedSamples;
+  uint16_t disconnectCounts;
 };
 
 /**
  * Watches hold current on each channel. After the settle, a rise
  * above the baseline that falls back is a dropout. A reading that
- * stays at the short level, or at or below the under level, latches
- * that fault instead. The first reason wins.
+ * stays at the short level, or in the under band, latches that
+ * fault instead. At or below the disconnect level is an open coil:
+ * the hold opens and the reason stays clear. The first confirmed
+ * reason wins. A sample in both low bands is an open coil.
  *
  * The reason is kept in EEPROM, two bytes per channel from address
  * 0. A blank pair is no fault. Any other pair is a fault. reset
@@ -112,8 +116,48 @@ public:
   uint8_t reason(uint8_t index) const;
 
   /**
-   * Clears the RAM reason for one channel. The stored pair clears
-   * on later updates. An index outside the count does nothing.
+   * Reports whether the channel is an open coil. A latched fault
+   * is not an open coil. The flag survives the hold opening.
+   * reset clears it. It is not stored.
+   *
+   * @param index Zero-based channel.
+   * @return True when the channel is disconnected.
+   */
+  bool disconnected(uint8_t index) const;
+
+  /**
+   * Reports whether the hold has stayed clear through the settle
+   * and the under-current window.
+   *
+   * @param index Zero-based channel.
+   * @return True when the channel may be reported on.
+   */
+  bool proven(uint8_t index) const;
+
+  /**
+   * Sets or clears the open-coil flag. A channel that already
+   * holds a reason is left unchanged. This does not write EEPROM.
+   *
+   * @param index Zero-based channel.
+   * @param absent True when the coil reads as missing.
+   * @return Nothing.
+   */
+  void setDisconnected(uint8_t index, bool absent);
+
+  /**
+   * Latches a reason when the channel is still clear. The first
+   * reason wins. An index outside the count does nothing.
+   *
+   * @param index Zero-based channel.
+   * @param fault Reason byte.
+   * @return Nothing.
+   */
+  void latchIfClear(uint8_t index, uint8_t fault);
+
+  /**
+   * Clears the RAM reason and the open-coil flag for one channel.
+   * The stored pair clears on later updates. An index outside the
+   * count does nothing.
    *
    * @param index Zero-based channel.
    * @return Nothing.
@@ -197,6 +241,10 @@ private:
     uint32_t shortUs;
     bool underOpen;
     uint32_t underUs;
+    bool disconnectOpen;
+    uint32_t disconnectUs;
+    bool absent;
+    bool proven;
     uint8_t phase;
     uint64_t quietSum;
     uint64_t rippleSum;
@@ -376,7 +424,8 @@ private:
    * Reports whether the byte is a solenoid fault reason.
    *
    * @param reason Candidate reason.
-   * @return True for dropout, short, or under-current.
+   * @return True for dropout, short, under-current, no-power,
+   *         or power-lost.
    */
   static bool _isFault(uint8_t reason);
 
@@ -393,6 +442,7 @@ private:
   uint32_t _shortLimitUs;
   uint16_t _underCounts;
   uint32_t _underLimitUs;
+  uint16_t _disconnectCounts;
   uint8_t _shift;
   uint8_t _seedSamples;
   bool _inFlight;

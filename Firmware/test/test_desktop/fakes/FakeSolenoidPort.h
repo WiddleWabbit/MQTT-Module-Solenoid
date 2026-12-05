@@ -34,9 +34,10 @@ class FakeSolenoidPort : public ISolenoidPort
 public:
   static constexpr uint8_t kChannels = 4;
   static constexpr uint8_t kCaps = 3;
-  static constexpr uint8_t kMaxChanges = 32;
+  static constexpr uint8_t kMaxChanges = 64;
 
   bool holdRail = false;
+  bool powerGood = true;
   bool hold[kChannels] = {};
   bool pulseSelect[kChannels] = {};
   bool capacitor[kCaps] = {};
@@ -63,6 +64,16 @@ public:
   void setHoldRail(bool on) override
   {
     _write(SolenoidChangeKind::HoldRail, 0, on, holdRail);
+  }
+
+  /**
+   * Reports the level the test stored in powerGood.
+   *
+   * @return True when powerGood is set.
+   */
+  bool holdRailGood() const override
+  {
+    return powerGood;
   }
 
   /**

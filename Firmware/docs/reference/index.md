@@ -7,8 +7,8 @@ test that covers them. The short pages one level up say who creates
 what and what one pass does.
 
 - [Architecture](architecture.md) — pins, the pass, and the image build.
-- [Solenoid bank](solenoid-bank.md) — the pulse, the hold, silence, and the desktop tests.
-- [Solenoid current](solenoid-current.md) — the trips, the hold record, and the desktop tests.
+- [Solenoid bank](solenoid-bank.md) — the pulse, the hold, the presence check, silence, and the desktop tests.
+- [Solenoid current](solenoid-current.md) — the trips, the open coil, the hold record, and the desktop tests.
 - [Module link](module-link.md) — MOD gate, commands, and the desktop tests.
 - [Slave port](slave-port.md) — TWI0, `TWAR`, and the fake.
 

@@ -24,12 +24,15 @@ constexpr uint16_t kTestFirmwareVersion = 1;
  */
 SolenoidConfig solenoidConfigForLink(uint8_t channelCount = 4)
 {
-  SolenoidConfig config;
+  SolenoidConfig config = {};
   config.channelCount = channelCount;
   config.capacitorCount = 2;
   config.chargeMs = 500;
   config.pulseMs = 100;
   config.commandSilenceMs = 15UL * 60UL * 1000UL;
+  config.probeMs = 0;
+  config.probeGapMs = 0;
+  config.powerGoodMs = 0;
   return config;
 }
 
@@ -42,7 +45,7 @@ SolenoidSenseConfig idleSenseConfig()
 {
   SolenoidSenseConfig config;
   config.sampleUs = 104;
-  config.settleMs = 50;
+  config.settleMs = 0;
   config.bumpCounts = 23;
   config.bumpMinMs = 2;
   config.bumpMaxMs = 8;
@@ -50,9 +53,10 @@ SolenoidSenseConfig idleSenseConfig()
   config.shortCounts = 803;
   config.shortLimitMs = 30;
   config.underCounts = 40;
-  config.underLimitMs = 30;
+  config.underLimitMs = 0;
   config.baselineShift = 8;
   config.seedSamples = 8;
+  config.disconnectCounts = 0;
   return config;
 }
 
@@ -514,9 +518,8 @@ void testSolenoidFramesAndRejects()
   expectReply(board.port, module_protocol::kStatusOk, count, 1);
 
   const uint8_t index = 0;
-  const uint8_t off[] = {0, module_protocol::kSolenoidStateOff};
   writeCommand(board.port, module_protocol::kCmdGetSolenoidState, &index, 1);
-  expectReply(board.port, module_protocol::kStatusOk, off, 2);
+  expectReply(board.port, module_protocol::kStatusBusy, nullptr, 0);
 
   const uint8_t setOn[] = {0, module_protocol::kSolenoidStateOn};
   writeCommand(board.port, module_protocol::kCmdSetSolenoid, setOn, 2);
@@ -791,6 +794,34 @@ void testCycleReadDuringPulseDoesNotRestartSilence()
 }
 
 /**
+ * CHECK_SOLENOIDS with an empty payload is Busy until the sweep
+ * finishes, then Ok with an empty payload. A payload is BadLength.
+ *
+ * @return Nothing.
+ */
+void testCheckSolenoidsFrame()
+{
+  Board board;
+  board.link.update(true);
+
+  writeCommand(board.port, module_protocol::kCmdCheckSolenoids, nullptr, 0);
+  expectReply(board.port, module_protocol::kStatusBusy, nullptr, 0);
+
+  const uint8_t extra = 0;
+  writeCommand(board.port, module_protocol::kCmdCheckSolenoids, &extra, 1);
+  expectReply(board.port, module_protocol::kStatusBadLength, nullptr, 0);
+
+  board.bank.update(0);
+  writeCommand(board.port, module_protocol::kCmdCheckSolenoids, nullptr, 0);
+  expectReply(board.port, module_protocol::kStatusOk, nullptr, 0);
+
+  const uint8_t index = 0;
+  const uint8_t off[] = {0, module_protocol::kSolenoidStateOff};
+  writeCommand(board.port, module_protocol::kCmdGetSolenoidState, &index, 1);
+  expectReply(board.port, module_protocol::kStatusOk, off, 2);
+}
+
+/**
  * Runs the solenoid-bank cases. Defined in test_solenoid.cpp.
  *
  * @return Nothing.
@@ -831,6 +862,7 @@ int main()
   RUN_TEST(testGetFaultRejectsPayloadAndOversize);
   RUN_TEST(testCycleAndTotalsFrames);
   RUN_TEST(testCycleReadDuringPulseDoesNotRestartSilence);
+  RUN_TEST(testCheckSolenoidsFrame);
   runSolenoidTests();
   runSolenoidCurrentTests();
   return UNITY_END();

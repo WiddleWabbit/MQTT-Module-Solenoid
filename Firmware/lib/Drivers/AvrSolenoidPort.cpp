@@ -15,13 +15,17 @@
  * @param capacitorPins C_S_1 through C_S_3.
  * @param pulseTiePin PULSE_T.
  * @param holdRailPin S_PWR_EN.
+ * @param powerGoodPin S_PWR_PG. main sets the pull-up. begin()
+ *        does not change that pin.
  */
 AvrSolenoidPort::AvrSolenoidPort(const uint8_t holdPins[kChannelCount],
                                  const uint8_t pulsePins[kChannelCount],
                                  const uint8_t capacitorPins[kCapacitorCount],
-                                 uint8_t pulseTiePin, uint8_t holdRailPin)
+                                 uint8_t pulseTiePin, uint8_t holdRailPin,
+                                 uint8_t powerGoodPin)
   : _pulseTiePin(pulseTiePin),
-    _holdRailPin(holdRailPin)
+    _holdRailPin(holdRailPin),
+    _powerGoodPin(powerGoodPin)
 {
   for (uint8_t index = 0; index < kChannelCount; ++index)
   {
@@ -66,6 +70,16 @@ void AvrSolenoidPort::begin()
 void AvrSolenoidPort::setHoldRail(bool on)
 {
   digitalWrite(_holdRailPin, on ? HIGH : LOW);
+}
+
+/**
+ * Reads S_PWR_PG. High is power-good.
+ *
+ * @return True when the pin reads high.
+ */
+bool AvrSolenoidPort::holdRailGood() const
+{
+  return digitalRead(_powerGoodPin) == HIGH;
 }
 
 /**

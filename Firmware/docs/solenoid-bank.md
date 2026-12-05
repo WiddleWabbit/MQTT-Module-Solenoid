@@ -7,10 +7,12 @@
 This board drives four sprinkler solenoids. Turning a channel on
 pulses it from two charged capacitors for 100 ms, then leaves it held
 from the buck rail. Turning it off drops that hold. The hold rail
-comes on at the first pass and stays on. It connects to a channel
-when that channel's pulse starts, and it stays connected for as long
-as that solenoid is meant to be on. The channels stay off until one
-is asked for.
+comes on at the first pass, after which the board waits for
+power-good and checks each coil. The rail stays on while power-good
+holds and no channel has a power fault. It connects to a channel when
+that channel's pulse starts, and it stays connected for as long as
+that solenoid is meant to be on. The channels stay off until one is
+asked for.
 
 Only one channel pulses at a time. The capacitors charge while they
 are disconnected, and they are given 500 ms between pulses.
@@ -41,9 +43,12 @@ from startup.
 Asking again for a channel that is already holding leaves it held.
 There is no second pulse.
 
-A channel is reported on only after its pulse has finished and it is
-holding. Until then, including for the whole pulse, the answer for
-that channel is busy. The request is kept, and the pulse still runs.
+A channel is reported on only after its pulse has finished, it is
+holding, and that hold has stayed clear for the 50 ms settle and the
+next 30 ms. Until then, including for the whole pulse and that
+confirm, the answer for that channel is busy. The hold switch is
+already closed during the confirm. The request is kept, and the
+pulse still runs.
 
 ## Turning a channel off
 
@@ -74,8 +79,66 @@ leaves the other channels alone. The channel is not pulsed again.
 Asking for it does not turn it on, and it does not restart the 15
 minute window. Turning it off does not clear the fault. The fault
 stays until a reset command, including across a reset and a power
-loss. What counts as a fault is on the
+loss. An open coil opens the hold the same way. It is not stored.
+What counts as a fault, and what counts as an open coil, are on the
 [solenoid current](solenoid-current.md) page.
+
+## When the hold rail fails
+
+The rail turns on at the first pass. If power-good is still low one
+second later, every channel that is still clear takes a no-power
+fault. The coil check does not run. If power-good has been high and
+then reads low, every channel that is still clear takes a power-lost
+fault on that pass, and any hold opens. A coil check that was running
+opens its switch. The low current is a power fault.
+
+Either fault drives the hold-rail enable low on that pass and leaves
+it driven low. Dropout, a short, and under-current leave the rail on.
+While any channel still holds a power fault, the rail stays off, and
+a low power-good reading is ignored because the rail is off.
+
+Reset clears one channel and answers off. The rail turns on again
+only when the last power fault is gone. It then waits for power-good
+once more. Still low at one second is no-power again. A rise and a
+later fall is power-lost.
+
+## Finding a missing coil
+
+Current is about zero while a hold is open, so a missing coil and a
+channel that is off look the same until the hold is closed. The board
+checks at startup, and again when asked. The check does not fire the
+capacitor pulse. Hold voltage is below pull-in.
+
+Once power-good is high, each clear channel is held for 20 ms, lowest
+number first, then released for 5 ms before the next. The reading is
+the last sample in that window. At or below 10 mA the coil is
+disconnected. Above that, or if no sample arrived, the coil is
+present and the channel is reported off. A short opens the switch on
+that pass. A current above 10 mA is present on this check, including
+a current that would be under-current once the channel is holding. A
+channel that already holds a stored fault is left off.
+
+Until a channel has been checked, a read is busy. One already found
+disconnected answers disconnected. A turn-on during the check is
+remembered. The pulse waits until the check finishes, then the usual
+500 ms charge wait applies. The charge clock still starts at the
+first pass, so a check that finishes inside that wait does not add
+a second delay.
+
+Disconnected stays until a later check finds current, or until a
+reset. The 15 minute window leaves it in place. Asking for that
+channel answers disconnected, does not pulse, and does not restart
+the window.
+
+A check asked while any channel is on, pulsing, or still wanted
+waits. The answer stays busy, and the hold is not dropped to make
+room. The sweep starts on the next pass after every channel is off.
+A second request while one is waiting does not start another. A
+check that arrives during the startup sweep is satisfied when that
+sweep finishes. If the rail is off because of a power fault, the
+check finishes without measuring. The result is each channel's
+state. The check itself answers busy until the sweep it started has
+finished, then ok.
 
 Switch order, status bytes, and tests are on the
 [reference](reference/solenoid-bank.md).

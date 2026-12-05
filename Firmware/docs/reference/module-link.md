@@ -26,7 +26,7 @@ bank.
 The port methods the link uses are `enable`, `disable`, `setAddress`,
 `setReply`, and `setMasterWriteHandler`. `setReply` copies the bytes
 before it returns. The bank methods are `count`, `state`, `setDesired`,
-`reset`, `readFault`, `readCycle`, and `readTotals`.
+`reset`, `requestCheck`, `readFault`, `readCycle`, and `readTotals`.
 
 ## States
 
@@ -73,19 +73,24 @@ main steps the bank from `loop()`.
 | `SET_ADDRESS` | disabled, already assigned, or address outside `0x10`–`0x6F` | no reply, no commit |
 | `GET_SOLENOID_COUNT` | empty payload | `Ok` and one byte, the bank count, including during a pulse |
 | `GET_SOLENOID_COUNT` | any payload | `BadLength` |
-| `GET_SOLENOID_STATE` | one byte, index inside the count, desired off or already holding | `Ok`, then index and `off` or `on` |
-| `GET_SOLENOID_STATE` | one byte, a current fault is latched | `Ok`, then index and `fault` |
-| `GET_SOLENOID_STATE` | one byte, desired on, holding not yet committed, including during the pulse | `Busy`, empty payload. `on` is sent only once holding is committed |
+| `GET_SOLENOID_STATE` | one byte, index inside the count, desired off and already classified | `Ok`, then index and `off` |
+| `GET_SOLENOID_STATE` | one byte, holding and proven | `Ok`, then index and `on` |
+| `GET_SOLENOID_STATE` | one byte, a current fault is latched, including before the first `update` when the reason was stored | `Ok`, then index and `fault` |
+| `GET_SOLENOID_STATE` | one byte, open coil | `Ok`, then index and `disconnected` |
+| `GET_SOLENOID_STATE` | one byte, not yet classified, or desired on and not yet proven, including during the pulse | `Busy`, empty payload. `on` is sent only once the hold is proven |
 | `GET_SOLENOID_STATE` | length other than 1, or index outside the count | `BadLength` |
 | `SET_SOLENOID` | index and `off` | stores off, `Ok`, then index and `off`. The next bank step drops the pins |
 | `SET_SOLENOID` | index and `on`, already holding | stores on, `Ok`, then index and `on`. No second pulse |
-| `SET_SOLENOID` | index and `on`, holding not yet committed, including during the pulse | stores on, `Busy`, empty payload |
+| `SET_SOLENOID` | index and `on`, holding not yet proven, including during the pulse and before the channel is classified | stores on, `Busy`, empty payload |
 | `SET_SOLENOID` | length other than 2, level other than `off` or `on`, or index outside the count | `BadLength`, desired bits unchanged |
 | `SET_SOLENOID` | channel already faulted, level `off` or `on` | `Ok`, then index and `fault`. Desired and the silence window stay |
+| `SET_SOLENOID` | channel disconnected, level `off` or `on` | `Ok`, then index and `disconnected`. Desired and the silence window stay |
 | `GET_FAULT` | empty payload, and the record list fits in `kMaxPayload` | `Ok`, then one record per channel: reason, then index |
 | `GET_FAULT` | any payload | `BadLength` |
 | `GET_FAULT` | a count above `kChannelSlots` | Stored as four channels. The list fits, so the reply is `Ok` |
-| `RESET_SOLENOID` | one byte, index inside the count | clears that RAM reason, `Ok`, then index and `off` |
+| `RESET_SOLENOID` | one byte, index inside the count | clears that RAM reason and the open-coil flag, marks the channel seen, `Ok`, then index and `off` |
+| `CHECK_SOLENOIDS` (`0x56`) | empty payload | `Busy` while the sweep that command started is still owed, including while a valve is on. `Ok` and an empty payload once that sweep has finished. A second request does not restart a sweep that is already waiting |
+| `CHECK_SOLENOIDS` | any payload | `BadLength`. A check that was already wanted stays wanted |
 | `RESET_SOLENOID` | length other than 1, or index outside the count | `BadLength` |
 | `GET_SOLENOID_CYCLE` | one byte, index inside the count, including during a pulse | `Ok` and 16 bytes. Layout is on the [solenoid current reference](solenoid-current.md). Does not restart silence |
 | `GET_SOLENOID_CYCLE` | length other than 1, or index outside the count | `BadLength` |
@@ -95,9 +100,9 @@ main steps the bank from `loop()`.
 
 Identity payload, big-endian: type high, type low, `kProtocolVersion`,
 firmware high, firmware low. `kIdentityPayloadLen` is 5. main
-passes board revision 1 and firmware revision 4, packed as `0x0104`.
+passes board revision 1 and firmware revision 5, packed as `0x0105`.
 For `kTypeSolenoidModule` and protocol 1 the worked frame is
-`07 00 01 00 01 01 04 13`. The desktop identity test uses firmware
+`07 00 01 00 01 01 05 14`. The desktop identity test uses firmware
 `0x0001`, frame `07 00 01 00 01 00 01 1D`.
 
 `SET_ADDRESS` commits from the stop callback, before the motherboard
@@ -117,7 +122,7 @@ replies are `BadLength`.
 | `BadCrc` | `kStatusBadCrc` (`0x01`) | CRC byte does not match |
 | `UnknownCmd` | `kStatusUnknownCmd` (`0x02`) | Command this type does not implement |
 | `BadLength` | `kStatusBadLength` (`0x03`) | Short frame, length mismatch, a payload length the command rejects, a bad index, or a level other than off or on |
-| `Busy` | `kStatusBusy` (`0x04`) | That channel is desired on and is not yet holding, including during its pulse. Empty payload. `on` is sent only once holding is committed |
+| `Busy` | `kStatusBusy` (`0x04`) | That channel is not yet classified, or it is desired on and not yet proven, including during its pulse. Also `CHECK_SOLENOIDS` while its sweep is still owed. Empty payload. `on` is sent only once the hold is proven |
 | `Unsupported` | `kStatusUnsupported` (`0x05`) | `GET_FAULT` record list longer than `kMaxPayload` |
 
 A refused `SET_ADDRESS` leaves the address in place and queues no
@@ -160,7 +165,8 @@ the link file calls `runSolenoidTests()` and `runSolenoidCurrentTests()`.
 | `testCycleAndTotalsFrames` | An empty cycle and totals record are 16 zero bytes for index 0. A missing index, an extra byte, or index 4 is `BadLength` for both |
 | `testCycleReadDuringPulseDoesNotRestartSilence` | Both reads answer during the pulse. After the hold commits, the cycle is live and the totals count one hold. The original 15 minute window still opens the hold |
 | `testEnumerationSequence` | PING, assign `0x10`, MOD high, PING, identity |
-| `testSolenoidFramesAndRejects` | Count, off, `Busy`, and `BadLength` for a bad length, index, or level. A rejected set leaves the channel `Busy` |
+| `testSolenoidFramesAndRejects` | Count, `Busy` before any bank `update`, and `BadLength` for a bad length, index, or level. A rejected set leaves the channel `Busy` |
+| `testCheckSolenoidsFrame` | An empty check before any `update` is `Busy`. A one-byte payload is `BadLength` and leaves the check wanted. The 0 ms startup sweep satisfies it, and the next check is `Ok` with an empty payload. State 0 is then `off` |
 | `testSolenoidCountWhilePulsing` | Count stays 4 during a pulse. A quiet channel is `off`. After cleanup the channel is `on`. Set off replies `off` before the pin drops |
 
 ```text

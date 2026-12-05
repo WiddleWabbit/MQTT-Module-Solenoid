@@ -32,7 +32,9 @@ const uint8_t P_EN_3_PIN = 4;
 const uint8_t P_EN_4_PIN = 24;
 
 // S_PWR_EN high enables the TPS564257. A 10k pull-up to 3.3 V holds
-// the rail on until this pin drives low. S_PWR_PG is open-drain.
+// the rail on until this pin drives low, so a power-good fault must
+// leave the pin driven low. S_PWR_PG is open-drain through 1k. The
+// pin uses the internal pull-up.
 const uint8_t S_PWR_EN_PIN = 20;
 const uint8_t S_PWR_PG_PIN = 21;
 
@@ -89,7 +91,7 @@ const uint16_t MODULE_TYPE = module_protocol::kTypeSolenoidModule;
 
 // Identity firmware bytes are board revision, then firmware revision.
 const uint8_t BOARD_REVISION = 1;
-const uint8_t FIRMWARE_REVISION = 4;
+const uint8_t FIRMWARE_REVISION = 5;
 const uint16_t FIRMWARE_VERSION =
     static_cast<uint16_t>((static_cast<uint16_t>(BOARD_REVISION) << 8) |
                           FIRMWARE_REVISION);
@@ -114,12 +116,19 @@ const uint32_t COMMAND_SILENCE_MS = 15UL * 60UL * 1000UL;
 const uint16_t BUMP_MILLIAMPS = 20;
 const uint16_t RELEASE_MILLIAMPS = 10;
 const uint16_t SHORT_MILLIAMPS = 690;
-const uint16_t UNDER_CURRENT_MILLIAMPS = 34;
+const uint16_t UNDER_CURRENT_MILLIAMPS = 100;
+const uint16_t DISCONNECT_MILLIAMPS = 10;
 
 // One conversion is 104 µs. The converter visits only channels that
 // are holding and past the settle. The baseline is the first eight
 // samples, then a 1/256 leak. A rise must stay up for 2 ms and come
-// back within 8 ms. Short and under-current must hold for 30 ms.
+// back within 8 ms. Short, under-current, and an open coil must
+// hold for 30 ms. The presence probe closes one hold for 20 ms,
+// then waits 5 ms. Power-good has 1 s to rise after the rail is
+// enabled.
+const uint32_t PROBE_MS = 20;
+const uint32_t PROBE_GAP_MS = 5;
+const uint32_t POWER_GOOD_MS = 1000;
 const uint16_t SENSE_SAMPLE_US = 104;
 const uint16_t SENSE_SETTLE_MS = 50;
 const uint16_t BUMP_MIN_MS = 2;
@@ -145,8 +154,10 @@ static_assert(countsForMilliamps(BUMP_MILLIAMPS) == 23,
               "20 mA is 23 counts.");
 static_assert(countsForMilliamps(RELEASE_MILLIAMPS) == 12,
               "10 mA is 12 counts.");
-static_assert(countsForMilliamps(UNDER_CURRENT_MILLIAMPS) == 40,
-              "34 mA is 40 counts.");
+static_assert(countsForMilliamps(DISCONNECT_MILLIAMPS) == 12,
+              "10 mA is 12 counts.");
+static_assert(countsForMilliamps(UNDER_CURRENT_MILLIAMPS) == 116,
+              "100 mA is 116 counts.");
 static_assert(countsForMilliamps(SHORT_MILLIAMPS) == 803,
               "690 mA is 803 counts.");
 
@@ -175,7 +186,8 @@ const uint8_t SOLENOID_SENSE_PINS[SOLENOID_COUNT] = {
 
 AvrTwi0Slave moduleSlave;
 AvrSolenoidPort solenoidPort(SOLENOID_HOLD_PINS, SOLENOID_PULSE_PINS,
-                             SOLENOID_CAP_PINS, PULSE_T_PIN, S_PWR_EN_PIN);
+                             SOLENOID_CAP_PINS, PULSE_T_PIN, S_PWR_EN_PIN,
+                             S_PWR_PG_PIN);
 AvrSolenoidSense solenoidSense(SOLENOID_SENSE_PINS, SOLENOID_COUNT);
 AvrEeprom solenoidEeprom;
 const SolenoidConfig solenoidConfig = {
@@ -183,7 +195,10 @@ const SolenoidConfig solenoidConfig = {
   CAPACITOR_COUNT,
   CAP_CHARGE_MS,
   PULSE_MS,
-  COMMAND_SILENCE_MS
+  COMMAND_SILENCE_MS,
+  PROBE_MS,
+  PROBE_GAP_MS,
+  POWER_GOOD_MS
 };
 const SolenoidSenseConfig solenoidSenseConfig = {
   SENSE_SAMPLE_US,
@@ -197,7 +212,8 @@ const SolenoidSenseConfig solenoidSenseConfig = {
   countsForMilliamps(UNDER_CURRENT_MILLIAMPS),
   UNDER_LIMIT_MS,
   SENSE_BASELINE_SHIFT,
-  SENSE_SEED_SAMPLES
+  SENSE_SEED_SAMPLES,
+  countsForMilliamps(DISCONNECT_MILLIAMPS)
 };
 SolenoidBank solenoidBank(solenoidPort, solenoidSense, solenoidEeprom,
                           solenoidConfig, solenoidSenseConfig);
@@ -212,9 +228,10 @@ ModuleLink moduleLink(moduleSlave, solenoidBank, MODULE_TYPE, FIRMWARE_VERSION);
  * host does not see the board until the high-side switches and the
  * solenoid rail are off. MOD is an input with pull-up. The current
  * sense pins are inputs, and the converter is enabled before SNS
- * goes low. The ISP header and reset pin are left alone. The slave
- * stays off until MOD is low. The hold rail stays off until the
- * first loop turns it on.
+ * goes low. S_PWR_PG uses the internal pull-up. The ISP header
+ * and reset pin are left alone. The slave stays off until MOD is
+ * low. The hold rail stays off until the first loop enables it
+ * and power-good rises.
  *
  * @return Nothing.
  */
@@ -222,8 +239,8 @@ void setup()
 {
   solenoidPort.begin();
 
+  pinMode(S_PWR_PG_PIN, INPUT_PULLUP);
   const uint8_t sensePins[] = {
-    S_PWR_PG_PIN,
     SNS_1_PIN, SNS_2_PIN, SNS_3_PIN, SNS_4_PIN
   };
   const uint8_t sensePinCount = sizeof(sensePins) / sizeof(sensePins[0]);

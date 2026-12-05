@@ -24,11 +24,14 @@ public:
    * @param capacitorPins C_S_1 through C_S_3.
    * @param pulseTiePin PULSE_T.
    * @param holdRailPin S_PWR_EN.
+   * @param powerGoodPin S_PWR_PG. main sets the pull-up. begin()
+   *        does not change that pin.
    */
   AvrSolenoidPort(const uint8_t holdPins[kChannelCount],
                   const uint8_t pulsePins[kChannelCount],
                   const uint8_t capacitorPins[kCapacitorCount],
-                  uint8_t pulseTiePin, uint8_t holdRailPin);
+                  uint8_t pulseTiePin, uint8_t holdRailPin,
+                  uint8_t powerGoodPin);
 
   /**
    * Drives every switch low, then makes those pins outputs.
@@ -44,6 +47,13 @@ public:
    * @return Nothing.
    */
   void setHoldRail(bool on) override;
+
+  /**
+   * Reads S_PWR_PG. High is power-good.
+   *
+   * @return True when the pin reads high.
+   */
+  bool holdRailGood() const override;
 
   /**
    * Drives one channel hold switch.
@@ -98,4 +108,5 @@ private:
   uint8_t _capacitorPins[kCapacitorCount];
   uint8_t _pulseTiePin;
   uint8_t _holdRailPin;
+  uint8_t _powerGoodPin;
 };

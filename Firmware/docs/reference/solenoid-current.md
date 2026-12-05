@@ -6,9 +6,11 @@
 
 Watch hold current on each channel. After the settle, a rise above
 the baseline that falls back is a dropout. A reading that stays at
-the short level, or at or below the under level, latches that fault
-instead. The first reason wins. The bank opens that channel's hold
-on the same pass.
+the short level, or in the under band, latches that fault instead.
+At or below the open-coil level is disconnected. It is not stored.
+The first reason wins. The bank opens that channel's hold on the
+same pass. No-power and power-lost are stored when the bank asks,
+and only on a channel whose reason is still 0.
 
 `SolenoidCurrent` is owned by `SolenoidBank`. main constructs
 `AvrSolenoidSense` and `AvrEeprom` and passes them in. It does not
@@ -23,10 +25,17 @@ above `kChannelSlots` (4) is stored as that many. The protocol still
 allows 16 on the wire. Four full records are what fits in the 2 KB
 RAM, and they match the sense inputs and the totals image.
 
-`update(nowMs, holding)` arms channels that are holding, settled, and
-clear, drains samples, and arms at most one EEPROM byte. `reason`
-returns the RAM reason, or 0 for an index outside the count. `reset`
-clears that RAM reason and leaves the stored pair for later updates.
+`update(nowMs, holding)` arms channels that are holding, settled,
+clear, and not disconnected, drains samples, and arms at most one
+EEPROM byte. `reason` returns the RAM reason, or 0 for an index
+outside the count. `disconnected` is the open-coil flag. `proven` is
+true after `settleMs + underLimitMs` on a hold that is still clear
+and still connected. `setDisconnected` sets or clears the flag and
+does not write EEPROM. A latched reason makes the set a no-op.
+Clearing the flag also clears the disconnect streak. `latchIfClear`
+stores a reason only when the channel is still clear. `reset`
+clears that RAM reason and the open-coil flag, and leaves the stored
+pair for later updates.
 `readFault` writes one record per channel, reason then index.
 `readCycle` and `readTotals` write the 16-byte records below. An index
 outside the count, or a null destination, returns 0.
@@ -48,16 +57,23 @@ RAM reason, and the `GET_FAULT` reason byte:
 | none | `kFaultNone` (0) | Clear. A blank stored pair |
 | dropout | `kSolenoidFaultDropout` (1) | Rise that fell back inside the window |
 | short | `kSolenoidFaultShort` (2) | At or above the short level for the limit |
-| under-current | `kSolenoidFaultUndercurrent` (3) | At or below the under level for the limit |
+| under-current | `kSolenoidFaultUndercurrent` (3) | Above the open-coil level and at or below the under level for the limit |
+| no-power | `kSolenoidFaultNoPower` (4) | Power-good still low `powerGoodMs` after the rail is enabled. Latched by the bank |
+| power-lost | `kSolenoidFaultPowerLost` (5) | Power-good was high, then read low. Latched by the bank |
 
 The bank reports wire state `kSolenoidStateFault` (3) while the reason
-is not 0. `disconnected` is not used.
+is not 0. An open coil with reason 0 is wire state
+`kSolenoidStateDisconnected` (2). The open-coil flag is RAM only.
+`_resetHold` clears `proven` and the streaks. It leaves the flag, so
+opening the hold does not look like a coil that came back.
 
 Per channel, after the settle: seeding, then tracking. A rise is
 open, then confirmed once it has stayed up for `bumpMinMs`. Short and
 under streaks run in parallel with that, including during the seed.
+An open-coil sample does not enter the under streak or the baseline.
 A gap, a release of the hold, or a failed rise clears the streaks.
-The latched reason stays.
+The latched reason stays. A gap does not clear an open-coil flag
+that has already been set.
 
 Cycle phase, the `GET_SOLENOID_CYCLE` byte at offset 1:
 
@@ -69,8 +85,8 @@ Cycle phase, the `GET_SOLENOID_CYCLE` byte at offset 1:
 
 ## Sequences
 
-Arming. `holding` true and `nowMs - holdSinceMs >= settleMs` and
-reason 0 calls `watch(index, true)`. Anything else calls
+Arming. `holding` true, `nowMs - holdSinceMs >= settleMs`, reason 0,
+and not disconnected calls `watch(index, true)`. Anything else calls
 `watch(index, false)` and, when the hold has just dropped, freezes
 the cycle record, then forgets the seed and the streaks. The next
 time the hold commits, that record is cleared and `phase` becomes
@@ -99,12 +115,22 @@ latches. The sample that confirms the rise does not also count as
 the return. A fall before the rise is confirmed cancels it and leaks.
 A rise still outside `releaseCounts` at `bumpMaxMs` cancels and leaks.
 
-Short, then under, then the seed or the rise. `counts >= shortCounts`
-for `shortLimitMs` latches short. `counts <= underCounts` for
+Short, then the open-coil band, then under, then the seed or the
+rise. `counts >= shortCounts` for `shortLimitMs` latches short.
+`counts <= disconnectCounts` resets the under streak, runs the
+open-coil streak for `underLimitMs`, and returns. On expiry it sets
+the open-coil flag and does not call `_latch`. A sample above that
+line clears the open-coil streak. `counts <= underCounts` for
 `underLimitMs` latches under. The first qualifying sample opens that
 streak at 0 µs. A sample that misses the level clears that streak. A
 latch returns before the later checks, and later samples in that
-update are skipped once the reason is set.
+update are skipped once the reason is set. An open-coil sample does
+not seed the baseline and does not feed a rise.
+
+After the samples, a hold that is still clear and still connected is
+`proven` once `nowMs - holdSinceMs` reaches `settleMs` plus
+`underLimitMs` in milliseconds. An open coil or a latched reason
+clears `proven`.
 
 Stored image. Two bytes per channel from address 0: reason, then
 complement. Blank is `0xFF 0xFF`.
@@ -112,8 +138,8 @@ complement. Blank is `0xFF 0xFF`.
 | Pair | RAM reason |
 | --- | --- |
 | `0xFF 0xFF` | 0 |
-| reason byte 1, 2, or 3, any complement | that reason |
-| complement matches `~1`, `~2`, or `~3`, reason byte not a reason | that reason |
+| reason byte 1, 2, 3, 4, or 5, any complement | that reason |
+| complement matches `~1`, `~2`, `~3`, `~4`, or `~5`, reason byte not a reason | that reason |
 | anything else | dropout |
 
 A fault programs the complement first, then the reason. A clear
@@ -173,6 +199,7 @@ is already running.
 
 Quiet samples. After the baseline exists, a sample that leaks is
 quiet. The seed samples are not. Samples inside an open rise are not.
+An open-coil sample returns before the baseline, so it is not quiet.
 The sample that cancels a rise does leak, so it is quiet. Each quiet
 sample adds to `quietSum`, `rippleSum`, and `quietCount`, and to
 `lifeQuietSum` and `lifeQuietCount`. Ripple is the absolute
@@ -227,8 +254,9 @@ does nothing. A null `readFault`, `readCycle`, or `readTotals`
 destination returns 0. `readCycle` and `readTotals` also return 0
 for an index outside the count.
 
-A gap cancels an open rise, short, or under streak. It does not clear
-a latched reason.
+A gap cancels an open rise, short, under, or open-coil streak. It
+does not clear a latched reason or an open-coil flag that has already
+been set.
 
 The first reason wins. A later waveform does not replace it, and the
 channel is not watched again until `reset`.
@@ -247,7 +275,8 @@ a 1.1 V reference, a 50 mΩ shunt, and a gain of 25 (1.25 V/A).
 | --- | --- | --- | --- |
 | `BUMP_MILLIAMPS` | 20 | 23 | Rise above the frozen baseline |
 | `RELEASE_MILLIAMPS` | 10 | 12 | How close a return must come |
-| `UNDER_CURRENT_MILLIAMPS` | 34 | 40 | At or below this for the under limit |
+| `DISCONNECT_MILLIAMPS` | 10 | 12 | At or below this for the open-coil limit. Same window as under-current |
+| `UNDER_CURRENT_MILLIAMPS` | 100 | 116 | Above the open-coil line and at or below this for the under limit |
 | `SHORT_MILLIAMPS` | 690 | 803 | At or above this for the short limit |
 | `SENSE_SAMPLE_US` | 104 | | One conversion. Prescaler 64, 13 cycles, 8 MHz |
 | `SENSE_SETTLE_MS` | 50 | | Wait after the hold bit before arming |
@@ -274,7 +303,8 @@ interrupts on. The TWI handler does not program a byte.
 `test/test_desktop/test_solenoid_current.cpp` drives `FakeSolenoidSense`
 and `FakeEeprom`. The fast config uses 1000 µs per sample, no settle,
 and a seed of one, except where a test says otherwise. Bump is 20
-counts, release is 5, short is 400, under is 10.
+counts, release is 5, short is 400, under is 10, and the open-coil
+line is 0 except where a test sets it.
 `runSolenoidCurrentTests()` is called from the link file's `main()`.
 The bank's use of a latched reason is on the
 [solenoid bank reference](solenoid-bank.md).
@@ -287,7 +317,10 @@ The bank's use of a latched reason is on the
 | `testShortRiseDoesNotLatch` | Seed, one high, and a return stay clear |
 | `testReturnAtEightMillisecondsLatches` | Seed, eight highs, and a return on the 8 ms sample latch dropout |
 | `testShortNeedsThirtyMilliseconds` | Ten samples at 500 stay clear. Thirty-one latch short |
-| `testUnderNeedsThirtyMilliseconds` | Ten zeros stay clear. Thirty-one latch under-current |
+| `testUnderNeedsThirtyMilliseconds` | Ten samples at 5 stay clear. Thirty-one latch under-current. The channel is not disconnected |
+| `testDisconnectNeedsThirtyMilliseconds` | Ten zeros stay connected. Thirty-one set disconnected, leave reason 0, and leave the stored pair `0xFF`. Opening the hold keeps the flag. `reset` clears it |
+| `testDisconnectAndUnderKeepTheirOwnBands` | Zeros then a mid-band level latch under-current. A mid-band level then zeros is disconnected, and the stored pair stays blank |
+| `testStoredPowerReasonsBootAsThemselves` | A stored no-power pair boots as no-power. A complement-only power-lost pair boots as power-lost |
 | `testSamplesBeforeSettleAndWhileIdleAreIgnored` | Samples while idle, and through 49 ms, are dropped. At 50 ms, thirty-one highs latch short |
 | `testDropoutOnOneChannelLeavesTheOtherClear` | A dropout on channel 2 leaves channel 0 clear |
 | `testGapCancelsAnOpenBump` | A gap on the third high cancels the rise. The return stays clear |
