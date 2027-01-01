@@ -94,8 +94,11 @@ fault on that pass, and any hold opens. A low reading during the
 store a fault. The pulse lifts the hold rail, and those 20 ms let
 power-good recover. If it is still low after that, it is power-lost.
 This ignore is temporary. It comes out when a series diode keeps the
-pulse off the rail. A coil check that was running opens its switch.
-The low current is a power fault.
+pulse off the rail. A power fault that is stored while a pulse is
+still running opens the capacitors, the tie, and the pulse switch
+on that pass, which disconnects the 12 V feed from the coil. A coil
+check that was running opens its switch. The low current is a
+power fault.
 
 Either fault drives the hold-rail enable low on that pass and leaves
 it driven low. Dropout, a short, and under-current leave the rail on.

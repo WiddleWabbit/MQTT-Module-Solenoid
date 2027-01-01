@@ -96,7 +96,7 @@ bank page names the fields and points here for the values.
 | `PROBE_MS` | 20 | | How long each presence check holds one channel |
 | `PROBE_GAP_MS` | 5 | | Gap between presence checks |
 | `POWER_GOOD_MS` | 1000 | | How long power-good may stay low after the rail is enabled before no-power |
-| `POWER_GOOD_BLANK_MS` | 20 | | How long a low power-good is ignored after a pulse opens its switches. The pulse itself is ignored too. Temporary |
+| `POWER_GOOD_BLANK_MS` | 20 | | Non-zero ignores a low power-good during a pulse and for this long after. Zero stores the fault on that pass. Temporary |
 | `SENSE_SAMPLE_US` | 104 | | One ADC conversion |
 | `SENSE_SETTLE_MS` | 50 | | Wait after the hold bit before watching |
 | `BUMP_MIN_MS` | 2 | | Rise must stay up this long |

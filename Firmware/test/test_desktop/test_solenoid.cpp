@@ -1195,6 +1195,34 @@ void testPulsePowerGoodDipThatStaysLow()
 }
 
 /**
+ * A blank of 0 stores power-lost during the pulse. The capacitors,
+ * the tie, the pulse switch, and the hold open on that pass, and
+ * they stay open.
+ *
+ * @return Nothing.
+ */
+void testPowerFaultDuringPulseOpensThePulse()
+{
+  Rig rig(2, 500, 100, 60000, nullptr, nullptr, 0, 0, 0, 1000, 0);
+  const uint32_t started = startPulse(rig);
+  rig.port.powerGood = false;
+  rig.bank.update(started + 1U);
+  TEST_ASSERT_EQUAL_UINT8(module_protocol::kSolenoidFaultPowerLost,
+                          faultReason(rig.bank));
+  TEST_ASSERT_FALSE(rig.port.holdRail);
+  TEST_ASSERT_FALSE(rig.port.hold[0]);
+  expectPulseIdle(rig.port);
+  expectOk(rig.bank.state(0), kFault);
+
+  rig.bank.update(started + 50U);
+  TEST_ASSERT_FALSE(rig.port.holdRail);
+  TEST_ASSERT_FALSE(rig.port.hold[0]);
+  expectPulseIdle(rig.port);
+  TEST_ASSERT_EQUAL_UINT8(module_protocol::kSolenoidFaultPowerLost,
+                          faultReason(rig.bank));
+}
+
+/**
  * A power-good fall while holding, after the blank, stores
  * power-lost on that pass. The hold opens and the rail goes low.
  *
@@ -1471,6 +1499,7 @@ void runSolenoidTests()
   RUN_TEST(testPowerGoodRiseThenFall);
   RUN_TEST(testPulsePowerGoodDipRecovers);
   RUN_TEST(testPulsePowerGoodDipThatStaysLow);
+  RUN_TEST(testPowerFaultDuringPulseOpensThePulse);
   RUN_TEST(testHoldingPowerGoodFallAfterTheBlank);
   RUN_TEST(testStoredPowerFaultLeavesTheRailOff);
   RUN_TEST(testPowerFaultResetRestoresTheRail);

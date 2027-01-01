@@ -157,9 +157,11 @@ disconnected.
 `_servicePowerAndSweep` runs near the start of `update`. If any
 channel holds `kSolenoidFaultNoPower` (4) or
 `kSolenoidFaultPowerLost` (5), it drives `S_PWR_EN` low, opens every
-hold, cancels an open probe pin, and completes a waiting check. A
-low `holdRailGood` while the rail is commanded off does not change
-the reason and does not start the sweep.
+hold, and completes a waiting check. A pulse that is still running
+is released the same way as a turn-off: capacitors, `PULSE_T`,
+`P_EN`, and that channel's `S_EN` all open. A low `holdRailGood`
+while the rail is commanded off does not change the reason and does
+not start the sweep.
 
 Otherwise, a rail that is off is driven on, `_railSinceMs` is
 stamped, `_pgSeen` and `_pgBlankArmed` are cleared, and every
@@ -167,9 +169,11 @@ stamped, `_pgSeen` and `_pgBlankArmed` are cleared, and every
 first high `holdRailGood` sets `_pgSeen` and starts the sweep when
 one is not already finished. A later low, after `_pgSeen`, latches
 power-lost on every channel whose reason is still 0, then shuts the
-rail off. A low reading while `_phase` is pulsing does not latch.
-`_endPulse` stamps `_pgBlankAnchor`, and a low reading for
-`powerGoodBlankMs` after that does not latch either. The pulse lifts
+rail off. While `powerGoodBlankMs` is non-zero, a low reading
+while `_phase` is pulsing does not latch. `_endPulse` stamps
+`_pgBlankAnchor`, and a low reading for `powerGoodBlankMs` after
+that does not latch either. A blank of 0 stores the fault on that
+pass and opens the pulse. The pulse lifts
 the hold rail. This blank is temporary and comes out when a series
 diode keeps the pulse off the rail. If power-good is still low at
 `powerGoodMs`, the same path latches no-power. A fresh enable that
@@ -226,7 +230,7 @@ main owns the values. They are listed on the
 | `probeMs` | `PROBE_MS` | Hold time for one presence sample. 0 finishes in that `update` |
 | `probeGapMs` | `PROBE_GAP_MS` | Idle gap before the next channel |
 | `powerGoodMs` | `POWER_GOOD_MS` | Low power-good after a fresh enable latches no-power |
-| `powerGoodBlankMs` | `POWER_GOOD_BLANK_MS` | Low power-good ignored after a pulse opens its switches. The pulse itself is ignored too. Temporary, until a series diode keeps the pulse off the rail |
+| `powerGoodBlankMs` | `POWER_GOOD_BLANK_MS` | Non-zero ignores a low power-good during a pulse and for this long after the switches open. Zero stores the fault on that pass. Temporary, until a series diode keeps the pulse off the rail |
 
 `kCapacitorSlots` is 3, shared with `AvrSolenoidPort::kCapacitorCount`.
 A `channelCount` above `SolenoidCurrent::kChannelSlots` (4) is stored
@@ -273,6 +277,7 @@ as 4.
 | `testPowerGoodRiseThenFall` | Power-good rising starts the probe. A later fall latches power-lost on that pass |
 | `testPulsePowerGoodDipRecovers` | Power-good low for the pulse, and high again inside the blank, leaves the channel clear. The pulse finishes, the hold stays, and the rail stays on |
 | `testPulsePowerGoodDipThatStaysLow` | Power-good still low when the blank ends stores power-lost, drives the rail low, and opens the hold |
+| `testPowerFaultDuringPulseOpensThePulse` | A blank of 0 stores power-lost during the pulse. The capacitors, `PULSE_T`, `P_EN`, and `S_EN` open on that pass and stay open |
 | `testHoldingPowerGoodFallAfterTheBlank` | A fall while holding, after the blank, stores power-lost on that pass |
 | `testStoredPowerFaultLeavesTheRailOff` | A stored no-power image reports `fault` before `update`, and the rail stays off |
 | `testPowerFaultResetRestoresTheRail` | Reset of one power fault leaves the rail off. Reset of the last one turns it on. A fresh enable that never sees power-good is no-power. A rise and a fall is power-lost. A low pin while the rail is commanded off does not change the reason |

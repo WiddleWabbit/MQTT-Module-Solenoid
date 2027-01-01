@@ -22,7 +22,8 @@
  * pause before the next channel. powerGoodMs is how long the
  * bank waits for power-good after it enables the rail.
  * powerGoodBlankMs is how long a low power-good is ignored after
- * a pulse opens its switches. The pulse itself is always ignored.
+ * a pulse opens its switches. A non-zero blank also ignores the
+ * pulse. Zero stores a low reading on that pass.
  */
 struct SolenoidConfig
 {
@@ -355,17 +356,19 @@ private:
   void _latchPower(uint8_t fault);
 
   /**
-   * Drives the rail low, opens holds, and completes a waiting check.
-   * The stored reason is left as it is.
+   * Drives the rail low, opens the pulse path and every hold, and
+   * completes a waiting check. The stored reason is left as it is.
    *
+   * @param nowMs Milliseconds from update. Becomes the release time
+   *        when a pulse is still running.
    * @return Nothing.
    */
-  void _failPower();
+  void _failPower(uint32_t nowMs);
 
   /**
    * Reports whether a low power-good is the pulse lifting the rail.
-   * The pulse itself is ignored. After the switches open, the blank
-   * from main covers the rail falling back into the window.
+   * A non-zero blank ignores the pulse and the recovery after it.
+   * Zero does not.
    *
    * @param nowMs Milliseconds from update.
    * @return True when a low reading must not latch.

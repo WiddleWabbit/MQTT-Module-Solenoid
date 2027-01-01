@@ -501,7 +501,7 @@ void SolenoidBank::_servicePowerAndSweep(uint32_t nowMs)
 {
   if (_anyPowerFault())
   {
-    _failPower();
+    _failPower(nowMs);
     return;
   }
 
@@ -537,13 +537,13 @@ void SolenoidBank::_servicePowerAndSweep(uint32_t nowMs)
     if (_pgSeen)
     {
       _latchPower(module_protocol::kSolenoidFaultPowerLost);
-      _failPower();
+      _failPower(nowMs);
       return;
     }
     if (static_cast<uint32_t>(nowMs - _railSinceMs) >= _powerGoodMs)
     {
       _latchPower(module_protocol::kSolenoidFaultNoPower);
-      _failPower();
+      _failPower(nowMs);
       return;
     }
   }
@@ -758,19 +758,23 @@ void SolenoidBank::_latchPower(uint8_t fault)
 
 /**
  * Reports whether a low power-good is the pulse lifting the rail.
- * The pulse itself is ignored. After the switches open, the blank
- * from main covers the rail falling back into the window.
+ * A non-zero blank ignores the pulse and the recovery after it.
+ * Zero does not.
  *
  * @param nowMs Milliseconds from update.
  * @return True when a low reading must not latch.
  */
 bool SolenoidBank::_powerGoodIgnored(uint32_t nowMs) const
 {
+  if (_powerGoodBlankMs == 0)
+  {
+    return false;
+  }
   if (_phase == Phase::Pulsing)
   {
     return true;
   }
-  if (!_pgBlankArmed || _powerGoodBlankMs == 0)
+  if (!_pgBlankArmed)
   {
     return false;
   }
@@ -778,13 +782,19 @@ bool SolenoidBank::_powerGoodIgnored(uint32_t nowMs) const
 }
 
 /**
- * Drives the rail low, opens holds, and completes a waiting check.
- * The stored reason is left as it is.
+ * Drives the rail low, opens the pulse path and every hold, and
+ * completes a waiting check. The stored reason is left as it is.
  *
+ * @param nowMs Milliseconds from update. Becomes the release time
+ *        when a pulse is still running.
  * @return Nothing.
  */
-void SolenoidBank::_failPower()
+void SolenoidBank::_failPower(uint32_t nowMs)
 {
+  if (_phase == Phase::Pulsing)
+  {
+    _endPulse(nowMs, false);
+  }
   _cancelProbePin();
   _sweepActive = false;
   for (uint8_t index = 0; index < _channelCount; ++index)
