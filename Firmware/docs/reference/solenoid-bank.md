@@ -162,14 +162,19 @@ low `holdRailGood` while the rail is commanded off does not change
 the reason and does not start the sweep.
 
 Otherwise, a rail that is off is driven on, `_railSinceMs` is
-stamped, `_pgSeen` is cleared, and every `_seen` bit is cleared. The
+stamped, `_pgSeen` and `_pgBlankArmed` are cleared, and every
+`_seen` bit is cleared. The
 first high `holdRailGood` sets `_pgSeen` and starts the sweep when
 one is not already finished. A later low, after `_pgSeen`, latches
 power-lost on every channel whose reason is still 0, then shuts the
-rail off. If power-good is still low at `powerGoodMs`, the same path
-latches no-power. A fresh enable that has never seen power-good is
-no-power. Channels that already hold dropout, short, or
-under-current keep that reason.
+rail off. A low reading while `_phase` is pulsing does not latch.
+`_endPulse` stamps `_pgBlankAnchor`, and a low reading for
+`powerGoodBlankMs` after that does not latch either. The pulse lifts
+the hold rail. This blank is temporary and comes out when a series
+diode keeps the pulse off the rail. If power-good is still low at
+`powerGoodMs`, the same path latches no-power. A fresh enable that
+has never seen power-good is no-power. Channels that already hold
+dropout, short, or under-current keep that reason.
 
 The sweep walks the lowest index first. A channel whose reason is
 not 0 is marked seen and skipped. Each other channel gets `S_EN` for
@@ -221,6 +226,7 @@ main owns the values. They are listed on the
 | `probeMs` | `PROBE_MS` | Hold time for one presence sample. 0 finishes in that `update` |
 | `probeGapMs` | `PROBE_GAP_MS` | Idle gap before the next channel |
 | `powerGoodMs` | `POWER_GOOD_MS` | Low power-good after a fresh enable latches no-power |
+| `powerGoodBlankMs` | `POWER_GOOD_BLANK_MS` | Low power-good ignored after a pulse opens its switches. The pulse itself is ignored too. Temporary, until a series diode keeps the pulse off the rail |
 
 `kCapacitorSlots` is 3, shared with `AvrSolenoidPort::kCapacitorCount`.
 A `channelCount` above `SolenoidCurrent::kChannelSlots` (4) is stored
@@ -265,6 +271,9 @@ as 4.
 | `testProbeSkipsALatchedFault` | A stored dropout is not energized. The next clear channel is |
 | `testNoPowerAfterOneSecond` | Power-good still low at 999 ms leaves the channels `Busy`. At 1 s they latch no-power, the rail is driven low, and the pair is stored |
 | `testPowerGoodRiseThenFall` | Power-good rising starts the probe. A later fall latches power-lost on that pass |
+| `testPulsePowerGoodDipRecovers` | Power-good low for the pulse, and high again inside the blank, leaves the channel clear. The pulse finishes, the hold stays, and the rail stays on |
+| `testPulsePowerGoodDipThatStaysLow` | Power-good still low when the blank ends stores power-lost, drives the rail low, and opens the hold |
+| `testHoldingPowerGoodFallAfterTheBlank` | A fall while holding, after the blank, stores power-lost on that pass |
 | `testStoredPowerFaultLeavesTheRailOff` | A stored no-power image reports `fault` before `update`, and the rail stays off |
 | `testPowerFaultResetRestoresTheRail` | Reset of one power fault leaves the rail off. Reset of the last one turns it on. A fresh enable that never sees power-good is no-power. A rise and a fall is power-lost. A low pin while the rail is commanded off does not change the reason |
 | `testCheckWaitsAndCanClearDisconnected` | A check waits while a hold is on, then runs once every output is off and clears an open coil when current is present |

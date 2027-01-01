@@ -91,7 +91,7 @@ const uint16_t MODULE_TYPE = module_protocol::kTypeSolenoidModule;
 
 // Identity firmware bytes are board revision, then firmware revision.
 const uint8_t BOARD_REVISION = 1;
-const uint8_t FIRMWARE_REVISION = 5;
+const uint8_t FIRMWARE_REVISION = 6;
 const uint16_t FIRMWARE_VERSION =
     static_cast<uint16_t>((static_cast<uint16_t>(BOARD_REVISION) << 8) |
                           FIRMWARE_REVISION);
@@ -125,10 +125,14 @@ const uint16_t DISCONNECT_MILLIAMPS = 10;
 // back within 8 ms. Short, under-current, and an open coil must
 // hold for 30 ms. The presence probe closes one hold for 20 ms,
 // then waits 5 ms. Power-good has 1 s to rise after the rail is
-// enabled.
+// enabled. A pulse lifts the hold rail, so a low power-good is
+// ignored for the pulse and for 20 ms after the pulse switches
+// open. Remove that blank when a series diode keeps the pulse
+// off the rail.
 const uint32_t PROBE_MS = 20;
 const uint32_t PROBE_GAP_MS = 5;
 const uint32_t POWER_GOOD_MS = 1000;
+const uint32_t POWER_GOOD_BLANK_MS = 20;
 const uint16_t SENSE_SAMPLE_US = 104;
 const uint16_t SENSE_SETTLE_MS = 50;
 const uint16_t BUMP_MIN_MS = 2;
@@ -198,7 +202,8 @@ const SolenoidConfig solenoidConfig = {
   COMMAND_SILENCE_MS,
   PROBE_MS,
   PROBE_GAP_MS,
-  POWER_GOOD_MS
+  POWER_GOOD_MS,
+  POWER_GOOD_BLANK_MS
 };
 const SolenoidSenseConfig solenoidSenseConfig = {
   SENSE_SAMPLE_US,

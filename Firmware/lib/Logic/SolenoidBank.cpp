@@ -28,6 +28,7 @@ SolenoidBank::SolenoidBank(ISolenoidPort& port, ISolenoidSense& sense,
     _probeMs(config.probeMs),
     _probeGapMs(config.probeGapMs),
     _powerGoodMs(config.powerGoodMs),
+    _powerGoodBlankMs(config.powerGoodBlankMs),
     _disconnectCounts(senseConfig.disconnectCounts),
     _shortCounts(senseConfig.shortCounts),
     _active(0),
@@ -36,6 +37,7 @@ SolenoidBank::SolenoidBank(ISolenoidPort& port, ISolenoidSense& sense,
     _lastReleaseMs(0),
     _silenceAnchor(0),
     _railSinceMs(0),
+    _pgBlankAnchor(0),
     _sweepSinceMs(0),
     _probeLastCounts(0),
     _phase(Phase::Idle),
@@ -44,6 +46,7 @@ SolenoidBank::SolenoidBank(ISolenoidPort& port, ISolenoidSense& sense,
     _silenceRestarted(false),
     _railOn(false),
     _pgSeen(false),
+    _pgBlankArmed(false),
     _sweepActive(false),
     _sweepDone(false),
     _checkWanted(false),
@@ -415,6 +418,8 @@ void SolenoidBank::_endPulse(uint32_t nowMs, bool keepHold)
     _holding[_active] = false;
   }
   _lastReleaseMs = nowMs;
+  _pgBlankAnchor = nowMs;
+  _pgBlankArmed = true;
   _phase = Phase::Idle;
 }
 
@@ -506,6 +511,7 @@ void SolenoidBank::_servicePowerAndSweep(uint32_t nowMs)
     _railOn = true;
     _railSinceMs = nowMs;
     _pgSeen = false;
+    _pgBlankArmed = false;
     _sweepDone = false;
     _sweepActive = false;
     _cancelProbePin();
@@ -526,17 +532,20 @@ void SolenoidBank::_servicePowerAndSweep(uint32_t nowMs)
       }
     }
   }
-  else if (_pgSeen)
+  else if (!_powerGoodIgnored(nowMs))
   {
-    _latchPower(module_protocol::kSolenoidFaultPowerLost);
-    _failPower();
-    return;
-  }
-  else if (static_cast<uint32_t>(nowMs - _railSinceMs) >= _powerGoodMs)
-  {
-    _latchPower(module_protocol::kSolenoidFaultNoPower);
-    _failPower();
-    return;
+    if (_pgSeen)
+    {
+      _latchPower(module_protocol::kSolenoidFaultPowerLost);
+      _failPower();
+      return;
+    }
+    if (static_cast<uint32_t>(nowMs - _railSinceMs) >= _powerGoodMs)
+    {
+      _latchPower(module_protocol::kSolenoidFaultNoPower);
+      _failPower();
+      return;
+    }
   }
 
   _advanceSweep(nowMs);
@@ -745,6 +754,27 @@ void SolenoidBank::_latchPower(uint8_t fault)
   {
     _current.latchIfClear(index, fault);
   }
+}
+
+/**
+ * Reports whether a low power-good is the pulse lifting the rail.
+ * The pulse itself is ignored. After the switches open, the blank
+ * from main covers the rail falling back into the window.
+ *
+ * @param nowMs Milliseconds from update.
+ * @return True when a low reading must not latch.
+ */
+bool SolenoidBank::_powerGoodIgnored(uint32_t nowMs) const
+{
+  if (_phase == Phase::Pulsing)
+  {
+    return true;
+  }
+  if (!_pgBlankArmed || _powerGoodBlankMs == 0)
+  {
+    return false;
+  }
+  return static_cast<uint32_t>(nowMs - _pgBlankAnchor) < _powerGoodBlankMs;
 }
 
 /**

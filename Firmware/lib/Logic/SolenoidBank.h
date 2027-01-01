@@ -21,6 +21,8 @@
  * long one presence check closes the hold. probeGapMs is the
  * pause before the next channel. powerGoodMs is how long the
  * bank waits for power-good after it enables the rail.
+ * powerGoodBlankMs is how long a low power-good is ignored after
+ * a pulse opens its switches. The pulse itself is always ignored.
  */
 struct SolenoidConfig
 {
@@ -32,6 +34,7 @@ struct SolenoidConfig
   uint32_t probeMs;
   uint32_t probeGapMs;
   uint32_t powerGoodMs;
+  uint32_t powerGoodBlankMs;
 };
 
 /**
@@ -360,6 +363,16 @@ private:
   void _failPower();
 
   /**
+   * Reports whether a low power-good is the pulse lifting the rail.
+   * The pulse itself is ignored. After the switches open, the blank
+   * from main covers the rail falling back into the window.
+   *
+   * @param nowMs Milliseconds from update.
+   * @return True when a low reading must not latch.
+   */
+  bool _powerGoodIgnored(uint32_t nowMs) const;
+
+  /**
    * Reports whether any channel holds a power-good reason.
    *
    * @return True when the rail must stay off.
@@ -392,6 +405,7 @@ private:
   uint32_t _probeMs;
   uint32_t _probeGapMs;
   uint32_t _powerGoodMs;
+  uint32_t _powerGoodBlankMs;
   uint16_t _disconnectCounts;
   uint16_t _shortCounts;
   uint8_t _active;
@@ -400,6 +414,7 @@ private:
   uint32_t _lastReleaseMs;
   uint32_t _silenceAnchor;
   uint32_t _railSinceMs;
+  uint32_t _pgBlankAnchor;
   uint32_t _sweepSinceMs;
   uint16_t _probeLastCounts;
   Phase _phase;
@@ -408,6 +423,7 @@ private:
   bool _silenceRestarted;
   bool _railOn;
   bool _pgSeen;
+  bool _pgBlankArmed;
   bool _sweepActive;
   bool _sweepDone;
   bool _checkWanted;
