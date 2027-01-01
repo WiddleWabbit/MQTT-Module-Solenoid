@@ -100,9 +100,9 @@ main steps the bank from `loop()`.
 
 Identity payload, big-endian: type high, type low, `kProtocolVersion`,
 firmware high, firmware low. `kIdentityPayloadLen` is 5. main
-passes board revision 1 and firmware revision 5, packed as `0x0105`.
+passes board revision 1 and firmware revision 6, packed as `0x0106`.
 For `kTypeSolenoidModule` and protocol 1 the worked frame is
-`07 00 01 00 01 01 05 14`. The desktop identity test uses firmware
+`07 00 01 00 01 01 06 1D`. The desktop identity test uses firmware
 `0x0001`, frame `07 00 01 00 01 00 01 1D`.
 
 `SET_ADDRESS` commits from the stop callback, before the motherboard

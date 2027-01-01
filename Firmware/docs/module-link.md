@@ -32,7 +32,7 @@ command whose check does not match, leaves the board at `0x0A`.
 Ping asks if the board is there. The answer is simply ok.
 
 Identity reports a solenoid module, protocol version 1, board revision
-1, and firmware revision 5.
+1, and firmware revision 6.
 
 The solenoid count is 4, including while a channel is pulsing and
 while the startup check is still running. A solenoid read, turn-on,

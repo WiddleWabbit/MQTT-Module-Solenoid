@@ -81,8 +81,8 @@ bank page names the fields and points here for the values.
 | `SCK_PIN` | 13 | PB5 | ISP. Left alone |
 | `MODULE_TYPE` | `kTypeSolenoidModule` | | Reported by `GET_IDENTITY` |
 | `BOARD_REVISION` | 1 | | High byte of the `GET_IDENTITY` firmware word |
-| `FIRMWARE_REVISION` | 5 | | Low byte of the `GET_IDENTITY` firmware word |
-| `FIRMWARE_VERSION` | `0x0105` | | `BOARD_REVISION`, then `FIRMWARE_REVISION` |
+| `FIRMWARE_REVISION` | 6 | | Low byte of the `GET_IDENTITY` firmware word |
+| `FIRMWARE_VERSION` | `0x0106` | | `BOARD_REVISION`, then `FIRMWARE_REVISION` |
 | `SOLENOID_COUNT` | 4 | | Channels reported to the host |
 | `CAPACITOR_COUNT` | 2 | | `C_S_1` and `C_S_2`. Zero would close the hold and skip the pulse |
 | `CAP_CHARGE_MS` | 500 | | Idle time before the next pulse |
@@ -96,6 +96,7 @@ bank page names the fields and points here for the values.
 | `PROBE_MS` | 20 | | How long each presence check holds one channel |
 | `PROBE_GAP_MS` | 5 | | Gap between presence checks |
 | `POWER_GOOD_MS` | 1000 | | How long power-good may stay low after the rail is enabled before no-power |
+| `POWER_GOOD_BLANK_MS` | 20 | | Non-zero ignores a low power-good during a pulse and for this long after. Zero stores the fault on that pass. Temporary |
 | `SENSE_SAMPLE_US` | 104 | | One ADC conversion |
 | `SENSE_SETTLE_MS` | 50 | | Wait after the hold bit before watching |
 | `BUMP_MIN_MS` | 2 | | Rise must stay up this long |

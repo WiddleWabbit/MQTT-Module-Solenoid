@@ -82,6 +82,8 @@ struct Rig
    *        the update that starts it.
    * @param probeGapMs Pause before the next channel.
    * @param powerGoodMs Wait for power-good after the rail enables.
+   * @param powerGoodBlankMs How long a low power-good is ignored
+   *        after a pulse opens its switches.
    */
   explicit Rig(uint8_t capacitors = 2, uint32_t chargeMs = 500,
                uint32_t pulseMs = 100, uint32_t silenceMs = 60000,
@@ -90,10 +92,11 @@ struct Rig
                uint16_t imageLength = 0,
                uint32_t probeMs = 0,
                uint32_t probeGapMs = 0,
-               uint32_t powerGoodMs = 0)
+               uint32_t powerGoodMs = 0,
+               uint32_t powerGoodBlankMs = 0)
     : eeprom(image, imageLength),
       config{4, capacitors, chargeMs, pulseMs, silenceMs,
-             probeMs, probeGapMs, powerGoodMs},
+             probeMs, probeGapMs, powerGoodMs, powerGoodBlankMs},
       senseConfig(sense == nullptr ? idleSenseConfig() : *sense),
       bank(port, this->sense, eeprom, config, senseConfig)
   {
@@ -221,6 +224,39 @@ uint32_t holdChannel(Rig& rig, uint8_t index)
   }
   expectOk(rig.bank.state(index), kOn);
   return held + delay;
+}
+
+/**
+ * Boots with power-good high and starts channel 0's pulse.
+ *
+ * @param rig Bank under test. The charge clock starts at 0.
+ * @return Milliseconds when the pulse started.
+ */
+uint32_t startPulse(Rig& rig)
+{
+  rig.port.powerGood = true;
+  rig.bank.update(0);
+  TEST_ASSERT_TRUE(rig.bank.setDesired(0, kOn).access ==
+                   SolenoidAccess::Busy);
+  const uint32_t started = rig.config.chargeMs;
+  rig.bank.update(started);
+  TEST_ASSERT_TRUE(rig.port.pulseTie);
+  TEST_ASSERT_TRUE(rig.port.hold[0]);
+  TEST_ASSERT_TRUE(rig.port.holdRail);
+  return started;
+}
+
+/**
+ * Reads the stored reason for channel 0.
+ *
+ * @param bank Bank under test.
+ * @return Reason byte, or 0 when the channel is clear.
+ */
+uint8_t faultReason(SolenoidBank& bank)
+{
+  uint8_t fault[8] = {};
+  bank.readFault(fault);
+  return fault[0];
 }
 
 /**
@@ -1091,6 +1127,129 @@ void testPowerGoodRiseThenFall()
 }
 
 /**
+ * Power-good low for the whole pulse, and high again inside the
+ * blank, leaves the channel clear. The pulse finishes and the hold
+ * stays. The rail stays on.
+ *
+ * @return Nothing.
+ */
+void testPulsePowerGoodDipRecovers()
+{
+  Rig rig(2, 500, 100, 60000, nullptr, nullptr, 0, 0, 0, 1000, 20);
+  const uint32_t started = startPulse(rig);
+  rig.port.powerGood = false;
+  rig.bank.update(started + rig.config.pulseMs - 1U);
+  TEST_ASSERT_EQUAL_UINT8(0, faultReason(rig.bank));
+  TEST_ASSERT_TRUE(rig.port.pulseTie);
+  TEST_ASSERT_TRUE(rig.port.holdRail);
+  TEST_ASSERT_TRUE(rig.port.hold[0]);
+
+  const uint32_t ended = started + rig.config.pulseMs;
+  rig.bank.update(ended);
+  TEST_ASSERT_FALSE(rig.port.pulseTie);
+  TEST_ASSERT_TRUE(rig.port.hold[0]);
+  TEST_ASSERT_TRUE(rig.port.holdRail);
+  TEST_ASSERT_EQUAL_UINT8(0, faultReason(rig.bank));
+
+  rig.port.powerGood = true;
+  rig.bank.update(ended + rig.config.powerGoodBlankMs - 1U);
+  TEST_ASSERT_EQUAL_UINT8(0, faultReason(rig.bank));
+  TEST_ASSERT_TRUE(rig.port.holdRail);
+  TEST_ASSERT_TRUE(rig.port.hold[0]);
+
+  rig.bank.update(ended + rig.config.powerGoodBlankMs + proveDelay(rig));
+  expectOk(rig.bank.state(0), kOn);
+  TEST_ASSERT_TRUE(rig.port.holdRail);
+  expectPulseIdle(rig.port);
+}
+
+/**
+ * Power-good that stays low through the blank stores power-lost.
+ * The rail is driven low and the hold opens.
+ *
+ * @return Nothing.
+ */
+void testPulsePowerGoodDipThatStaysLow()
+{
+  Rig rig(2, 500, 100, 60000, nullptr, nullptr, 0, 0, 0, 1000, 20);
+  const uint32_t started = startPulse(rig);
+  rig.port.powerGood = false;
+  const uint32_t ended = started + rig.config.pulseMs;
+  rig.bank.update(ended);
+  TEST_ASSERT_EQUAL_UINT8(0, faultReason(rig.bank));
+  TEST_ASSERT_TRUE(rig.port.hold[0]);
+  TEST_ASSERT_TRUE(rig.port.holdRail);
+  expectPulseIdle(rig.port);
+
+  rig.bank.update(ended + rig.config.powerGoodBlankMs - 1U);
+  TEST_ASSERT_EQUAL_UINT8(0, faultReason(rig.bank));
+  TEST_ASSERT_TRUE(rig.port.holdRail);
+
+  rig.bank.update(ended + rig.config.powerGoodBlankMs);
+  TEST_ASSERT_EQUAL_UINT8(module_protocol::kSolenoidFaultPowerLost,
+                          faultReason(rig.bank));
+  TEST_ASSERT_FALSE(rig.port.holdRail);
+  TEST_ASSERT_FALSE(rig.port.hold[0]);
+  expectPulseIdle(rig.port);
+  expectOk(rig.bank.state(0), kFault);
+}
+
+/**
+ * A blank of 0 stores power-lost during the pulse. The capacitors,
+ * the tie, the pulse switch, and the hold open on that pass, and
+ * they stay open.
+ *
+ * @return Nothing.
+ */
+void testPowerFaultDuringPulseOpensThePulse()
+{
+  Rig rig(2, 500, 100, 60000, nullptr, nullptr, 0, 0, 0, 1000, 0);
+  const uint32_t started = startPulse(rig);
+  rig.port.powerGood = false;
+  rig.bank.update(started + 1U);
+  TEST_ASSERT_EQUAL_UINT8(module_protocol::kSolenoidFaultPowerLost,
+                          faultReason(rig.bank));
+  TEST_ASSERT_FALSE(rig.port.holdRail);
+  TEST_ASSERT_FALSE(rig.port.hold[0]);
+  expectPulseIdle(rig.port);
+  expectOk(rig.bank.state(0), kFault);
+
+  rig.bank.update(started + 50U);
+  TEST_ASSERT_FALSE(rig.port.holdRail);
+  TEST_ASSERT_FALSE(rig.port.hold[0]);
+  expectPulseIdle(rig.port);
+  TEST_ASSERT_EQUAL_UINT8(module_protocol::kSolenoidFaultPowerLost,
+                          faultReason(rig.bank));
+}
+
+/**
+ * A power-good fall while holding, after the blank, stores
+ * power-lost on that pass. The hold opens and the rail goes low.
+ *
+ * @return Nothing.
+ */
+void testHoldingPowerGoodFallAfterTheBlank()
+{
+  Rig rig(2, 500, 100, 60000, nullptr, nullptr, 0, 0, 0, 1000, 20);
+  const uint32_t started = startPulse(rig);
+  const uint32_t ended = started + rig.config.pulseMs;
+  rig.bank.update(ended);
+  const uint32_t quiet = ended + rig.config.powerGoodBlankMs + proveDelay(rig);
+  rig.bank.update(quiet);
+  expectOk(rig.bank.state(0), kOn);
+  TEST_ASSERT_TRUE(rig.port.holdRail);
+  TEST_ASSERT_EQUAL_UINT8(0, faultReason(rig.bank));
+
+  rig.port.powerGood = false;
+  rig.bank.update(quiet + 1U);
+  TEST_ASSERT_EQUAL_UINT8(module_protocol::kSolenoidFaultPowerLost,
+                          faultReason(rig.bank));
+  TEST_ASSERT_FALSE(rig.port.holdRail);
+  TEST_ASSERT_FALSE(rig.port.hold[0]);
+  expectOk(rig.bank.state(0), kFault);
+}
+
+/**
  * A power-good fault restored from EEPROM leaves the rail off and
  * reports fault before a sweep.
  *
@@ -1338,6 +1497,10 @@ void runSolenoidTests()
   RUN_TEST(testProbeSkipsALatchedFault);
   RUN_TEST(testNoPowerAfterOneSecond);
   RUN_TEST(testPowerGoodRiseThenFall);
+  RUN_TEST(testPulsePowerGoodDipRecovers);
+  RUN_TEST(testPulsePowerGoodDipThatStaysLow);
+  RUN_TEST(testPowerFaultDuringPulseOpensThePulse);
+  RUN_TEST(testHoldingPowerGoodFallAfterTheBlank);
   RUN_TEST(testStoredPowerFaultLeavesTheRailOff);
   RUN_TEST(testPowerFaultResetRestoresTheRail);
   RUN_TEST(testCheckWaitsAndCanClearDisconnected);
