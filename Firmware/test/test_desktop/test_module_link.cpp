@@ -822,6 +822,54 @@ void testCheckSolenoidsFrame()
 }
 
 /**
+ * A blank channel answers off on the wire while other channels still
+ * store power-lost. Turn-on answers off and leaves the hold open.
+ * The fault list still shows none for the blank channel.
+ *
+ * @return Nothing.
+ */
+void testClearChannelStateWhilePowerFaultRemains()
+{
+  uint8_t image[8];
+  image[0] = 0xFF;
+  image[1] = 0xFF;
+  const uint8_t stored = module_protocol::kSolenoidFaultPowerLost;
+  for (uint8_t index = 1; index < 4; ++index)
+  {
+    image[index * 2U] = stored;
+    image[index * 2U + 1U] = static_cast<uint8_t>(~stored);
+  }
+  Board board(kTestType, kTestFirmwareVersion, image, 8);
+  board.link.update(true);
+
+  const uint8_t clear = 0;
+  const uint8_t off[] = {0, module_protocol::kSolenoidStateOff};
+  writeCommand(board.port, module_protocol::kCmdGetSolenoidState, &clear, 1);
+  expectReply(board.port, module_protocol::kStatusOk, off, 2);
+
+  const uint8_t faulted = 1;
+  const uint8_t fault[] = {1, module_protocol::kSolenoidStateFault};
+  writeCommand(board.port, module_protocol::kCmdGetSolenoidState, &faulted, 1);
+  expectReply(board.port, module_protocol::kStatusOk, fault, 2);
+
+  const uint8_t setOn[] = {0, module_protocol::kSolenoidStateOn};
+  writeCommand(board.port, module_protocol::kCmdSetSolenoid, setOn, 2);
+  expectReply(board.port, module_protocol::kStatusOk, off, 2);
+  board.bank.update(0);
+  TEST_ASSERT_FALSE(board.outputs.holdRail);
+  TEST_ASSERT_FALSE(board.outputs.hold[0]);
+
+  writeCommand(board.port, module_protocol::kCmdGetSolenoidState, &clear, 1);
+  expectReply(board.port, module_protocol::kStatusOk, off, 2);
+
+  const uint8_t reasons[] = {0, 0, stored, 1, stored, 2, stored, 3};
+  writeCommand(board.port, module_protocol::kCmdGetFault, nullptr, 0);
+  expectReply(board.port, module_protocol::kStatusOk, reasons, 8);
+  TEST_ASSERT_EQUAL_UINT8(0xFF, board.eeprom.bytes[0]);
+  TEST_ASSERT_EQUAL_UINT8(0xFF, board.eeprom.bytes[1]);
+}
+
+/**
  * Runs the solenoid-bank cases. Defined in test_solenoid.cpp.
  *
  * @return Nothing.
@@ -863,6 +911,7 @@ int main()
   RUN_TEST(testCycleAndTotalsFrames);
   RUN_TEST(testCycleReadDuringPulseDoesNotRestartSilence);
   RUN_TEST(testCheckSolenoidsFrame);
+  RUN_TEST(testClearChannelStateWhilePowerFaultRemains);
   runSolenoidTests();
   runSolenoidCurrentTests();
   return UNITY_END();

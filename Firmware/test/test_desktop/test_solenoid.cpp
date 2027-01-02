@@ -1460,6 +1460,76 @@ void testHoldDisconnectAndUnderBands()
 }
 
 /**
+ * A blank channel answers off while other channels still hold a
+ * stored power fault. Turn-on does not stick and does not move the
+ * silence window of a hold that starts after the last fault is
+ * cleared. EEPROM stays as loaded.
+ *
+ * @return Nothing.
+ */
+void testClearChannelAnswersOffWhilePowerFaultRemains()
+{
+  uint8_t image[8];
+  image[0] = 0xFF;
+  image[1] = 0xFF;
+  const uint8_t stored = module_protocol::kSolenoidFaultPowerLost;
+  for (uint8_t index = 1; index < 4; ++index)
+  {
+    image[index * 2U] = stored;
+    image[index * 2U + 1U] = static_cast<uint8_t>(~stored);
+  }
+  Rig rig(0, 500, 100, 1000, nullptr, image, 8, 0, 0, 1000);
+
+  expectOk(rig.bank.state(0), kOff);
+  uint8_t fault[8] = {};
+  rig.bank.readFault(fault);
+  TEST_ASSERT_EQUAL_UINT8(0, fault[0]);
+  for (uint8_t index = 1; index < 4; ++index)
+  {
+    expectOk(rig.bank.state(index), kFault);
+    TEST_ASSERT_EQUAL_UINT8(stored, fault[index * 2U]);
+  }
+
+  rig.bank.update(0);
+  rig.bank.update(5000);
+  expectOk(rig.bank.state(0), kOff);
+  expectOk(rig.bank.state(1), kFault);
+  TEST_ASSERT_FALSE(rig.port.holdRail);
+  TEST_ASSERT_FALSE(rig.port.hold[0]);
+  expectPulseIdle(rig.port);
+  TEST_ASSERT_EQUAL_UINT8(0xFF, rig.eeprom.bytes[0]);
+  TEST_ASSERT_EQUAL_UINT8(0xFF, rig.eeprom.bytes[1]);
+  TEST_ASSERT_EQUAL_UINT8(stored, rig.eeprom.bytes[2]);
+  TEST_ASSERT_EQUAL_UINT8(static_cast<uint8_t>(~stored), rig.eeprom.bytes[3]);
+
+  expectOk(rig.bank.setDesired(0, kOn), kOff);
+  expectOk(rig.bank.setDesired(0, kOff), kOff);
+  rig.bank.update(5000);
+  expectOk(rig.bank.state(0), kOff);
+  TEST_ASSERT_FALSE(rig.port.hold[0]);
+  TEST_ASSERT_EQUAL_UINT8(0xFF, rig.eeprom.bytes[0]);
+
+  for (uint8_t index = 1; index < 4; ++index)
+  {
+    expectOk(rig.bank.reset(index), kOff);
+  }
+  rig.bank.update(5000);
+  TEST_ASSERT_TRUE(rig.port.holdRail);
+  expectOk(rig.bank.state(0), kOff);
+  TEST_ASSERT_FALSE(rig.port.hold[0]);
+  expectPulseIdle(rig.port);
+
+  rig.bank.setDesired(0, kOn);
+  rig.bank.update(5000);
+  TEST_ASSERT_TRUE(rig.port.hold[0]);
+  rig.bank.update(5999);
+  TEST_ASSERT_TRUE(rig.port.hold[0]);
+  rig.bank.update(6000);
+  expectOk(rig.bank.state(0), kOff);
+  TEST_ASSERT_FALSE(rig.port.hold[0]);
+}
+
+/**
  * Runs the solenoid-bank cases.
  *
  * @return Nothing.
@@ -1506,4 +1576,5 @@ void runSolenoidTests()
   RUN_TEST(testCheckWaitsAndCanClearDisconnected);
   RUN_TEST(testSecondCheckDoesNotRestart);
   RUN_TEST(testHoldDisconnectAndUnderBands);
+  RUN_TEST(testClearChannelAnswersOffWhilePowerFaultRemains);
 }

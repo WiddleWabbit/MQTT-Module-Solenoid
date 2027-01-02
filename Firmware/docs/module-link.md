@@ -40,8 +40,11 @@ or turn-off is stored or answered at once. The switches move later,
 on the bank. A channel is reported on only after it is holding and
 the hold has stayed clear through the settle and the confirm. Until
 then, including during its pulse, and until the startup check has
-classified it, the board answers that channel as busy. A missing
-coil is answered disconnected. A stored fault is answered fault.
+classified it, the board answers that channel as busy. While any
+stored power fault holds the rail off, a channel with no stored
+reason answers off instead, and a turn-on is answered off without
+being stored. A missing coil is answered disconnected. A stored
+fault is answered fault.
 The pulse timings and the check are on the
 [solenoid bank](solenoid-bank.md) page.
 
