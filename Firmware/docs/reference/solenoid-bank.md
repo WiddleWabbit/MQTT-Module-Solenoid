@@ -59,6 +59,7 @@ holding    desired on, pulse switches off, S_EN left on.
 | index outside the count, or level other than 0 or 1 | `Rejected` | the link replies `BadLength` |
 | latched reason, including no-power and power-lost | `Ok` | `fault` |
 | open coil | `Ok` | `disconnected` |
+| no latched reason, and any channel holds no-power or power-lost | `Ok` | `off`. The coil check is not run |
 | not yet classified (`_seen` clear), including before the first `update` | `Busy` | the link replies `Busy` |
 | desired off | `Ok` | `off` |
 | `_holding` and `proven` | `Ok` | `on` |
@@ -80,7 +81,11 @@ drops them.
 `SET` on or off while a fault is latched is `Ok` and `fault`. `SET`
 on or off while disconnected is `Ok` and `disconnected`. The level
 is not stored, and the silence window is not restarted. `SET` on
-while the channel is not yet classified stores the level, restarts
+while any channel holds no-power or power-lost, and this channel has
+no latched reason, is `Ok` and `off`. The level is not stored, and
+the silence window is not restarted. `SET` off in that case stores
+off, restarts silence, and returns `Ok` and `off`. `SET` on while
+the channel is not yet classified stores the level, restarts
 silence, and returns `Busy`. The pulse waits until the sweep
 finishes, then the normal charge rule applies.
 
@@ -284,6 +289,7 @@ as 4.
 | `testCheckWaitsAndCanClearDisconnected` | A check waits while a hold is on, then runs once every output is off and clears an open coil when current is present |
 | `testSecondCheckDoesNotRestart` | A second check during a sweep does not start again at channel 0 |
 | `testHoldDisconnectAndUnderBands` | Zeros for 30 ms open the coil with a blank stored pair. A mid-band level latches under-current. `SET` while disconnected does not pulse and does not move the other channel's silence |
+| `testClearChannelAnswersOffWhilePowerFaultRemains` | A blank pair answers `off` before `update` while the other three store power-lost. The rail stays off, EEPROM is unchanged, and the fault list keeps `none` on the blank channel. `SET` on answers `off` and does not close the hold. After the last power fault is reset the rail turns on, the coil check leaves that channel `off`, and a later on still obeys the silence window |
 | `testSolenoidFramesAndRejects` | Count, `Busy` before any `update`, and `BadLength` for a bad length, index, or level. A rejected set leaves the channel `Busy` |
 | `testSolenoidCountWhilePulsing` | Count stays 4 during a pulse. A quiet channel is `off`. After cleanup the channel is `on`. Set off replies `off` before the pin drops |
 

@@ -111,11 +111,12 @@ uint8_t SolenoidBank::count() const
 
 /**
  * Reports one channel. Fault when a current fault is latched.
- * Disconnected when the coil is open. Busy until the sweep has
- * classified it, and Busy again until a committed hold has stayed
- * clear through the prove window. Off when it is not wanted. On
- * when that window has passed. Rejected when the index is outside
- * the count.
+ * Disconnected when the coil is open. Off when this channel has no
+ * stored reason and any channel holds a power fault, including
+ * before the sweep can run. Busy until the sweep has classified it,
+ * and Busy again until a committed hold has stayed clear through
+ * the prove window. Off when it is not wanted. On when that window
+ * has passed. Rejected when the index is outside the count.
  *
  * @param index Zero-based channel.
  * @return Access and, when Ok, the wire state.
@@ -127,12 +128,14 @@ SolenoidView SolenoidBank::state(uint8_t index) const
 
 /**
  * Stores on or off for one channel and restarts the silence window.
- * Off is Ok once the channel has been classified. On is Busy until
- * the hold has been proved, or Ok when that channel is already
- * proved on. A faulted channel answers fault. An open coil answers
- * disconnected. Neither stores the level or restarts the window.
- * A bad index or a level other than off or on is Rejected and
- * does not restart the window.
+ * Off is Ok once the channel has been classified, and Ok while a
+ * power fault holds the rail off. On is Busy until the hold has
+ * been proved, or Ok when that channel is already proved on. On
+ * while any channel holds a power fault answers off and does not
+ * store the level or restart the window. A faulted channel answers
+ * fault. An open coil answers disconnected. Neither stores the
+ * level or restarts the window. A bad index or a level other than
+ * off or on is Rejected and does not restart the window.
  *
  * @param index Zero-based channel.
  * @param level kSolenoidStateOff or kSolenoidStateOn.
@@ -154,6 +157,10 @@ SolenoidView SolenoidBank::setDesired(uint8_t index, uint8_t level)
   }
   if (_current.reason(index) != module_protocol::kFaultNone ||
       _current.disconnected(index))
+  {
+    return _view(index);
+  }
+  if (level == module_protocol::kSolenoidStateOn && _anyPowerFault())
   {
     return _view(index);
   }
@@ -448,6 +455,11 @@ SolenoidView SolenoidBank::_view(uint8_t index) const
   {
     view.access = SolenoidAccess::Ok;
     view.state = module_protocol::kSolenoidStateDisconnected;
+    return view;
+  }
+  if (_anyPowerFault())
+  {
+    view.access = SolenoidAccess::Ok;
     return view;
   }
   if (!_seen[index])

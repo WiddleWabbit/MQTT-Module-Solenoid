@@ -57,8 +57,9 @@ timing and the address rules are on the
 The first pass turns the hold rail on and waits for power-good. Later
 passes check each coil, one slice at a time, and return at once. A
 channel stays off until that check has classified it and a command
-asks for it. Identity and the solenoid count are answered during the
-wait.
+asks for it. While a stored power fault holds the rail off, a channel
+with no stored reason answers off without that check. Identity and
+the solenoid count are answered during the wait.
 
 Pins, the image build, and the pass in source order are on the
 [reference](reference/architecture.md).

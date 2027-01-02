@@ -103,7 +103,12 @@ power fault.
 Either fault drives the hold-rail enable low on that pass and leaves
 it driven low. Dropout, a short, and under-current leave the rail on.
 While any channel still holds a power fault, the rail stays off, and
-a low power-good reading is ignored because the rail is off.
+a low power-good reading is ignored because the rail is off. A
+channel with no stored reason answers off, including before the
+first pass and after a restart. The fault list still shows none for
+that channel. Turn-on does not store the level and does not restart
+the 15 minute window. The channels that still store no-power or
+power-lost answer fault, and those are the ones a reset clears.
 
 Reset clears one channel and answers off. The rail turns on again
 only when the last power fault is gone. It then waits for power-good
@@ -126,7 +131,9 @@ that pass. A current above 10 mA is present on this check, including
 a current that would be under-current once the channel is holding. A
 channel that already holds a stored fault is left off.
 
-Until a channel has been checked, a read is busy. One already found
+Until a channel has been checked, a read is busy, unless a power
+fault is holding the rail off. That check cannot run, so a channel
+with no stored reason answers off instead. One already found
 disconnected answers disconnected. A turn-on during the check is
 remembered. The pulse waits until the check finishes, then the usual
 500 ms charge wait applies. The charge clock still starts at the

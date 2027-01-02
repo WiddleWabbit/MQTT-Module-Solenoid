@@ -77,11 +77,13 @@ main steps the bank from `loop()`.
 | `GET_SOLENOID_STATE` | one byte, holding and proven | `Ok`, then index and `on` |
 | `GET_SOLENOID_STATE` | one byte, a current fault is latched, including before the first `update` when the reason was stored | `Ok`, then index and `fault` |
 | `GET_SOLENOID_STATE` | one byte, open coil | `Ok`, then index and `disconnected` |
+| `GET_SOLENOID_STATE` | one byte, no latched reason, while any channel holds no-power or power-lost | `Ok`, then index and `off`. Includes before the first `update` |
 | `GET_SOLENOID_STATE` | one byte, not yet classified, or desired on and not yet proven, including during the pulse | `Busy`, empty payload. `on` is sent only once the hold is proven |
 | `GET_SOLENOID_STATE` | length other than 1, or index outside the count | `BadLength` |
 | `SET_SOLENOID` | index and `off` | stores off, `Ok`, then index and `off`. The next bank step drops the pins |
 | `SET_SOLENOID` | index and `on`, already holding | stores on, `Ok`, then index and `on`. No second pulse |
 | `SET_SOLENOID` | index and `on`, holding not yet proven, including during the pulse and before the channel is classified | stores on, `Busy`, empty payload |
+| `SET_SOLENOID` | index and `on`, no latched reason, while any channel holds no-power or power-lost | does not store, `Ok`, then index and `off`. Silence stays |
 | `SET_SOLENOID` | length other than 2, level other than `off` or `on`, or index outside the count | `BadLength`, desired bits unchanged |
 | `SET_SOLENOID` | channel already faulted, level `off` or `on` | `Ok`, then index and `fault`. Desired and the silence window stay |
 | `SET_SOLENOID` | channel disconnected, level `off` or `on` | `Ok`, then index and `disconnected`. Desired and the silence window stay |
@@ -122,7 +124,7 @@ replies are `BadLength`.
 | `BadCrc` | `kStatusBadCrc` (`0x01`) | CRC byte does not match |
 | `UnknownCmd` | `kStatusUnknownCmd` (`0x02`) | Command this type does not implement |
 | `BadLength` | `kStatusBadLength` (`0x03`) | Short frame, length mismatch, a payload length the command rejects, a bad index, or a level other than off or on |
-| `Busy` | `kStatusBusy` (`0x04`) | That channel is not yet classified, or it is desired on and not yet proven, including during its pulse. Also `CHECK_SOLENOIDS` while its sweep is still owed. Empty payload. `on` is sent only once the hold is proven |
+| `Busy` | `kStatusBusy` (`0x04`) | That channel is not yet classified, or it is desired on and not yet proven, including during its pulse. A channel with no latched reason answers `off` instead while any channel holds no-power or power-lost. Also `CHECK_SOLENOIDS` while its sweep is still owed. Empty payload. `on` is sent only once the hold is proven |
 | `Unsupported` | `kStatusUnsupported` (`0x05`) | `GET_FAULT` record list longer than `kMaxPayload` |
 
 A refused `SET_ADDRESS` leaves the address in place and queues no
@@ -167,6 +169,7 @@ the link file calls `runSolenoidTests()` and `runSolenoidCurrentTests()`.
 | `testEnumerationSequence` | PING, assign `0x10`, MOD high, PING, identity |
 | `testSolenoidFramesAndRejects` | Count, `Busy` before any bank `update`, and `BadLength` for a bad length, index, or level. A rejected set leaves the channel `Busy` |
 | `testCheckSolenoidsFrame` | An empty check before any `update` is `Busy`. A one-byte payload is `BadLength` and leaves the check wanted. The 0 ms startup sweep satisfies it, and the next check is `Ok` with an empty payload. State 0 is then `off` |
+| `testClearChannelStateWhilePowerFaultRemains` | Channel 0 is blank and channels 1–3 store power-lost. State 0 is `off`, state 1 is `fault`, and `SET` on answers `off` with the hold rail still off. `GET_FAULT` is `00 00 05 01 05 02 05 03`. The blank EEPROM pair stays `0xFF` |
 | `testSolenoidCountWhilePulsing` | Count stays 4 during a pulse. A quiet channel is `off`. After cleanup the channel is `on`. Set off replies `off` before the pin drops |
 
 ```text

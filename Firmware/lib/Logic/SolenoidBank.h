@@ -128,11 +128,12 @@ public:
 
   /**
    * Reports one channel. Fault when a current fault is latched.
-   * Disconnected when the coil is open. Busy until the sweep has
-   * classified it, and Busy again until a committed hold has stayed
-   * clear through the prove window. Off when it is not wanted. On
-   * when that window has passed. Rejected when the index is outside
-   * the count.
+   * Disconnected when the coil is open. Off when this channel has no
+   * stored reason and any channel holds a power fault. Busy until
+   * the sweep has classified it, and Busy again until a committed
+   * hold has stayed clear through the prove window. Off when it is
+   * not wanted. On when that window has passed. Rejected when the
+   * index is outside the count.
    *
    * @param index Zero-based channel.
    * @return Access and, when Ok, the wire state.
@@ -141,12 +142,14 @@ public:
 
   /**
    * Stores on or off for one channel and restarts the silence window.
-   * Off is Ok once the channel has been classified. On is Busy until
-   * the hold has been proved, or Ok when that channel is already
-   * proved on. A faulted channel answers fault. An open coil answers
-   * disconnected. Neither stores the level or restarts the window.
-   * A bad index or a level other than off or on is Rejected and
-   * does not restart the window.
+   * Off is Ok once the channel has been classified, and Ok while a
+   * power fault holds the rail off. On is Busy until the hold has
+   * been proved, or Ok when that channel is already proved on. On
+   * while any channel holds a power fault answers off and does not
+   * store the level or restart the window. A faulted channel answers
+   * fault. An open coil answers disconnected. Neither stores the
+   * level or restarts the window. A bad index or a level other than
+   * off or on is Rejected and does not restart the window.
    *
    * @param index Zero-based channel.
    * @param level kSolenoidStateOff or kSolenoidStateOn.
